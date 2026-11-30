@@ -41,7 +41,9 @@ const server = createServer(async (req, res) => {
       return res.end();
     }
     if (method === 'GET') {
-      const body = await readFile(full);
+      let body;
+      try { body = await readFile(full); }
+      catch { res.writeHead(404, { 'Content-Length': '0' }); return res.end(); }
       res.writeHead(200, { 'Content-Type': 'application/json', 'Content-Length': String(body.length) });
       return res.end(body);
     }

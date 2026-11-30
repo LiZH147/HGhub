@@ -22,8 +22,8 @@ export default function (hg) {
     const user = hg.settings.get("user");
     const password = hg.settings.get("password");
     const root = hg.settings.get("root") || "hghub-sync";
-    if (typeof endpoint !== "string" || !/^https:\/\/[^\s]+$/i.test(endpoint.trim())) {
-      throw new hg.PluginError("INVALID_ARGUMENT", "请先在插件设置里填写 WebDAV 地址（https）");
+    if (typeof endpoint !== "string" || !/^https?:\/\/[^\s]+$/i.test(endpoint.trim())) {
+      throw new hg.PluginError("INVALID_ARGUMENT", "请先在插件设置里填写 WebDAV 地址（https，自建服务可用 http）");
     }
     if (typeof user !== "string" || !user.trim() || typeof password !== "string" || !password) {
       throw new hg.PluginError("INVALID_ARGUMENT", "请先在插件设置里填写 WebDAV 用户名与应用专用密码");
@@ -70,7 +70,7 @@ export default function (hg) {
     await mkcol(cfg, [...cfg.segments, "v1", "records"]);
   };
 
-  const recordsDir = cfg => [...cfg.segments, "v1", "records"];
+  const recordsDir = () => ["v1", "records"];
   // Keys are hex digests or "meta.encryption"; pathOf encodes each segment once.
   const fileName = key => key + ".json";
 
