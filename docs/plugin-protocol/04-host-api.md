@@ -41,7 +41,7 @@ hg.http.fetch(request: HttpRequest): Promise<HttpResponse>
 ```ts
 interface HttpRequest {
   url: string;                       // 绝对 https 地址
-  method?: "GET" | "HEAD" | "POST" | "PUT" | "PATCH" | "DELETE";   // 默认 GET
+  method?: "GET" | "HEAD" | "POST" | "PUT" | "PATCH" | "DELETE" | "PROPFIND" | "MKCOL";   // 默认 GET；后两项供 WebDAV 同步插件
   headers?: Record<string, string>;
   query?: Record<string, string | number | boolean | undefined>;   // 追加到 url
   body?: string | Uint8Array | { json: Json } | { form: Record<string, string> };

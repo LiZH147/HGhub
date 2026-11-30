@@ -39,12 +39,14 @@ export default function (hg) {
 | `updates` | `check` | 片库的"有更新"角标 |
 | `endpoints` | `list` | 插件页的站点线路选择 |
 | `ui` | `getActions` `submit` | 插件页的操作表单 |
+| `sync`（同步插件） | `list` `get` `put` | 设置页的同步分组 |
 | — | `transformResource?` `dispose?` | 顶层钩子（§16） |
 
 - **数据源**（`meta.kind` 为 `source`，默认）至少实现 `media` 或 `live` 之一，可同时实现。
   实现 `media` 时**应当**至少有 `home`、`feed`、`catalog`、`search` 或 `media.matchUrl` 作为内容入口。
   纯直播源的入口为频道列表，不必伪造点播详情。返回点播 `MediaItem` 的能力要求同时实现 `media`。
 - **解析器**（`meta.kind` 为 `resolver`）只需要 `resolver` 和 `meta.matches`。
+- **同步插件**（`meta.kind` 为 `sync`）只需要 `sync` 的三个方法（§18）；它不提供内容，启用检查不要求 `media`/`live`。
 - 宿主在初始化时校验每个命名空间的必需方法，并记录可选方法是否存在，界面按具体方法显示按钮；
   不能仅因存在空 `interact` 对象就显示全部交互。工厂应保持能力集合稳定，不随登录态改变；登录限制用错误码表达。
 
@@ -566,3 +568,31 @@ dispose?(): void
 - 返回上游的原始标题，不要在 `title` 里附加"更新至 x 集""HD"之类的修饰（放进 `badge` 或 `description`）。
 - 尽量提供 `year` 与 `type`。
 - 用 `Episode.index` 表达列表顺序，尽量提供真实 `season`、`episodeNumber`，不要从显示文本猜造季集身份。
+
+## 18. `sync`（同步插件）
+
+```ts
+sync: {
+  list(params: { prefix?: string; cursor?: string }, ctx): Page<{ key: string; updatedAt: number }>
+  get(params: { keys: string[] }, ctx): { records: SyncRecord[]; missing: string[] }
+  put(params: { records: SyncRecord[] }, ctx): { ignored?: { key: string; reason: string }[] }
+}
+
+interface SyncRecord {
+  key: string;          // 不透明键，1–256 字节；插件不得解析
+  updatedAt: number;    // 写入设备的 Unix 毫秒
+  deviceId: string;     // 写入设备的随机标识
+  deleted?: true;       // 墓碑
+  value?: Json;         // 宿主加密后的记录值，≤ 16 KiB
+}
+```
+
+只由 `meta.kind` 为 `sync` 的插件实现。这类插件不实现 `media`/`live`/`resolver`，也不出现在首页、搜索、聚合与换源里。
+
+- **整次同步由宿主负责**：拼快照、加密、合并、写回本地都在宿主侧完成；插件只承担远端存取、认证与目录管理。合并规则不交给插件，换插件不改变数据语义。
+- `list` 只返回键与时间戳，不返回值；`get` 每批 ≤ 200 个键；`put` 每批 ≤ 200 条、序列化后 ≤ 1 MiB。单条失败放进 `ignored`，不得因为一条失败丢弃整批。
+- `key` 由宿主生成（不可逆映射），插件必须当作不透明字符串：不得假设它与作品 ID 有关，也不得改写或解析。
+- 记录值由宿主加密，插件不得要求宿主提供明文，也不得尝试解密；远端只需保证按 `key` 覆盖写、按 `key` 读回。
+- 同一设备两次自动同步的间隔、批量上限与失败退避由宿主限制（[03 §3](03-host-rules.md)），插件不需要自己限速。
+- 同步状态（上次成功时间、错误码）由宿主界面呈现，插件不需要 `ui` 能力；服务器地址、账号等配置用 `meta.settings` 声明（`password` 项由宿主掩码保存）。
+- 同步失败只影响同步状态，不影响播放与片库读写。缺少凭据抛 `AUTH_REQUIRED`，凭据被拒抛 `AUTH_INVALID`/`AUTH_EXPIRED`，宿主据此引导用户修改。

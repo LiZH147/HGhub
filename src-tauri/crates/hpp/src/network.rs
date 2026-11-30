@@ -638,7 +638,7 @@ impl Network {
                 .map_err(|_| PluginError::invalid("请求 method 无效"))?;
             if !matches!(
                 method.as_str(),
-                "GET" | "HEAD" | "POST" | "PUT" | "PATCH" | "DELETE"
+                "GET" | "HEAD" | "POST" | "PUT" | "PATCH" | "DELETE" | "PROPFIND" | "MKCOL"
             ) {
                 return Err(PluginError::invalid("不支持该请求 method"));
             }
