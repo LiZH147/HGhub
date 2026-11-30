@@ -37,7 +37,7 @@ export default function SettingsSync({ manage, manageImport }: { manage: () => v
     try { await work(); } catch (e) { setError(pluginError(e)); } finally { setBusy(""); }
   };
   const configure = (changes: SyncConfigureChanges) => task("配置", () => configureSync(changes));
-  const selected = plugins.find(plugin => plugin.meta.id === state?.pluginId)?.meta.id || plugins[0].meta.id;
+  const selected = plugins.find(plugin => plugin.meta.id === state?.pluginId)?.meta.id ?? plugins[0]?.meta.id ?? "";
   const loaded = !!state, ready = !!state?.enabled && !!state?.passphraseSet && !!state?.pluginId;
   const hint = !state ? "" : !state.pluginId ? "先选择同步插件" : !state.passphraseSet ? "先设置同步口令" : !state.enabled ? "启用同步后可手动触发" : "";
   const status = syncStatusLine(snapshot);
