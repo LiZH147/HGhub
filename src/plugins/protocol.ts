@@ -80,10 +80,15 @@ export interface SyncRunResult {
   applied?: { appPrefs?: Record<string, Json> };
 }
 export interface SyncPendingPlugin { id: string; name: string; version: string; source?: string; updateUrl?: string }
+/** One finished run, newest first; the host keeps at most 20. */
+export interface SyncHistoryEntry {
+  at: number; ok: boolean; pushed: number; pulled: number; removed: number; ignored: number;
+  error?: { code: string; message: string };
+}
 export interface SyncState {
   deviceId: string; deviceLabel: string; enabled: boolean; pluginId: string | null; scope: SyncScope;
   autoIntervalMin: number; lastSyncAt: number | null; lastResult: SyncRunResult | null;
-  passphraseSet: boolean; pending: SyncPendingPlugin[];
+  passphraseSet: boolean; pending: SyncPendingPlugin[]; history: SyncHistoryEntry[];
 }
 export interface Plugin {
   media?: { getDetail: Method<{ id: string }, MediaDetail>; resolvePlayback: Method<PlaybackParams, PlaybackInfo>; listEpisodes?: Method<PageParams & { mediaId: string; playlistId: string }, Page<Episode>>; matchUrl?: Method<{ url: string }, { mediaId: string; episodeId?: string } | null> };

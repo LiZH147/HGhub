@@ -378,6 +378,235 @@ async fn manager_sync_pushes_ciphertext_and_pulls_remote_changes() {
     assert_eq!(state["lastSyncAt"].as_u64().is_some(), true);
 }
 
+struct Counters {
+    get: u64,
+    put: u64,
+    begin: u64,
+    end: u64,
+    log: String,
+}
+
+// The fixture reports its own call counters through the reserved probe key.
+async fn counters(host: &PluginManager) -> Counters {
+    let result = host
+        .call(
+            "fixture.sync",
+            "sync.get",
+            json!({ "keys": ["__calls__"] }),
+            "probe".into(),
+        )
+        .await
+        .unwrap();
+    let text = result["missing"][0]
+        .as_str()
+        .unwrap_or_default()
+        .to_string();
+    let (head, log) = match text.split_once(",log=") {
+        Some((head, log)) => (head.to_string(), log.to_string()),
+        None => (text, String::new()),
+    };
+    let mut counters = Counters {
+        get: 0,
+        put: 0,
+        begin: 0,
+        end: 0,
+        log,
+    };
+    for part in head.split(',') {
+        let (name, value) = part.split_once('=').unwrap_or((part, "0"));
+        let value = value.parse().unwrap_or(0);
+        match name {
+            "get" => counters.get = value,
+            "put" => counters.put = value,
+            "begin" => counters.begin = value,
+            "end" => counters.end = value,
+            _ => {}
+        }
+    }
+    counters
+}
+
+// Manager plus its temp dir; the manager drops first so workers stop before the dir goes away.
+async fn synced() -> (PluginManager, tempfile::TempDir) {
+    let dir = tempfile::tempdir().unwrap();
+    let host = PluginManager::open(dir.path().into()).unwrap();
+    let code = std::fs::read_to_string(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/tests/fixtures/sync-memory.js"
+    ))
+    .unwrap();
+    host.import_code(code, None, false).await.unwrap();
+    host.sync_configure(
+        serde_json::from_value(json!({
+            "pluginId": "fixture.sync",
+            "enabled": true,
+            "deviceLabel": "测试机",
+        }))
+        .unwrap(),
+    )
+    .await
+    .unwrap();
+    host.sync_passphrase("同步口令").await.unwrap();
+    host.library
+        .operation(
+            "put",
+            &json!({"pluginId":"fixture.content","item":{"id":"m1","title":"片一"},"favorite":true}),
+        )
+        .unwrap();
+    host.library
+        .operation(
+            "progress.set",
+            &json!({"pluginId":"fixture.content","mediaId":"m1","playlistId":"main","episodeId":"e1","positionSec":120}),
+        )
+        .unwrap();
+    (host, dir)
+}
+
+#[tokio::test]
+async fn watermark_skips_unchanged_records_without_remote_get() {
+    let (host, _dir) = synced().await;
+    let first = host
+        .sync_run("watermark-1".into(), BTreeMap::new(), SyncMode::Full)
+        .await;
+    assert_eq!(first["ok"], true, "{first}");
+    assert!(first["pushed"].as_u64().unwrap() >= 2, "{first}");
+
+    let before = counters(&host).await;
+    let second = host
+        .sync_run("watermark-2".into(), BTreeMap::new(), SyncMode::Full)
+        .await;
+    assert_eq!(second["ok"], true, "{second}");
+    assert_eq!(second["pulled"], 0, "{second}");
+    assert_eq!(second["pushed"], 0, "{second}");
+    let after = counters(&host).await;
+    // Only the probe call itself reached sync.get: nothing was fetched for the merge.
+    assert_eq!(after.get - before.get, 1, "{} -> {}", before.get, after.get);
+
+    // A remote record newer than the watermark is pulled again.
+    let secret: sync::Secret = serde_json::from_slice(
+        &std::fs::read(_dir.path().join("sync").join("secret.json")).unwrap(),
+    )
+    .unwrap();
+    let key = secret.bytes().unwrap();
+    let entry = sync::entry_key("[\"fixture.content\",\"m1\"]");
+    let opaque = sync::opaque_key(&key, &entry);
+    let remote = host
+        .call(
+            "fixture.sync",
+            "sync.get",
+            json!({ "keys": [opaque.clone()] }),
+            "watermark-3".into(),
+        )
+        .await
+        .unwrap();
+    let mut payload = sync::unseal(&key, &opaque, &remote["records"][0]["value"]).unwrap();
+    payload.value.as_mut().unwrap()["favorite"] = json!(false);
+    let record = json!({
+        "key": opaque,
+        "updatedAt": future_ms(),
+        "deviceId": "peer",
+        "value": sync::seal(&key, &entry, &payload).unwrap(),
+    });
+    host.call(
+        "fixture.sync",
+        "sync.put",
+        json!({ "records": [record] }),
+        "watermark-4".into(),
+    )
+    .await
+    .unwrap();
+
+    let third = host
+        .sync_run("watermark-5".into(), BTreeMap::new(), SyncMode::Full)
+        .await;
+    assert_eq!(third["ok"], true, "{third}");
+    assert_eq!(third["pulled"], 1, "{third}");
+    assert_eq!(
+        host.library
+            .operation("get", &json!({"pluginId":"fixture.content","mediaId":"m1"}))
+            .unwrap()["favorite"],
+        false
+    );
+}
+
+#[tokio::test]
+async fn lock_hooks_bracket_a_run_and_rate_limit_skips_it() {
+    let (host, _dir) = synced().await;
+    let first = host
+        .sync_run("lock-1".into(), BTreeMap::new(), SyncMode::Full)
+        .await;
+    assert_eq!(first["ok"], true, "{first}");
+    let calls = counters(&host).await;
+    assert_eq!(calls.begin, 1, "{}", calls.log);
+    assert_eq!(calls.end, 1, "{}", calls.log);
+    assert_eq!(calls.log, "begin,end");
+
+    // Another device holds the lock.
+    host.call(
+        "fixture.sync",
+        "sync.put",
+        json!({"records":[{"key":"__lock__","updatedAt":1,"deviceId":"peer","value":{}}]}),
+        "lock-2".into(),
+    )
+    .await
+    .unwrap();
+    let blocked = host
+        .sync_run("lock-3".into(), BTreeMap::new(), SyncMode::Full)
+        .await;
+    assert_eq!(blocked["ok"], false, "{blocked}");
+    assert_eq!(blocked["error"]["code"], "RATE_LIMITED", "{blocked}");
+    assert_eq!(blocked["pushed"], 0, "{blocked}");
+    assert_eq!(blocked["pulled"], 0, "{blocked}");
+    let calls = counters(&host).await;
+    // begin was attempted; end must not release somebody else's lock.
+    assert_eq!(calls.begin, 2);
+    assert_eq!(calls.end, 1);
+    let state = host.sync_state().await;
+    assert_eq!(state["lastResult"]["ok"], false);
+    assert_eq!(state["history"][0]["error"]["code"], "RATE_LIMITED");
+}
+
+#[tokio::test]
+async fn history_keeps_the_last_twenty_runs() {
+    let (host, _dir) = synced().await;
+    for index in 0..21 {
+        let result = host
+            .sync_run(format!("history-{index}"), BTreeMap::new(), SyncMode::Full)
+            .await;
+        assert_eq!(result["ok"], true, "{result}");
+    }
+    let state = host.sync_state().await;
+    let history = state["history"].as_array().unwrap();
+    assert_eq!(history.len(), 20);
+    assert!(history
+        .windows(2)
+        .all(|pair| pair[0]["at"].as_u64() >= pair[1]["at"].as_u64()));
+    assert!(history[0].get("applied").is_none());
+    assert!(history[0].get("error").is_none());
+}
+
+#[tokio::test]
+async fn damaged_state_history_degrades_to_empty() {
+    let broken = tempfile::tempdir().unwrap();
+    std::fs::create_dir_all(broken.path().join("sync")).unwrap();
+    std::fs::write(
+        broken.path().join("sync").join("state.json"),
+        r#"{"deviceId":"device-1","deviceLabel":"测试机","enabled":false,"pluginId":null,"scope":{"library":true,"prefs":true,"pluginSettings":true,"installed":true},"autoIntervalMin":0,"lastSyncAt":null,"lastResult":null,"history":"broken"}"#,
+    )
+    .unwrap();
+    let host = PluginManager::open(broken.path().into()).unwrap();
+    let state = host.sync_state().await;
+    assert_eq!(state["deviceId"], "device-1");
+    assert_eq!(state["history"].as_array().unwrap().len(), 0);
+
+    let missing = tempfile::tempdir().unwrap();
+    let host = PluginManager::open(missing.path().into()).unwrap();
+    assert_eq!(
+        host.sync_state().await["history"].as_array().unwrap().len(),
+        0
+    );
+}
+
 async fn remote_record(host: &PluginManager, key: &[u8; 32], logical: &str) -> Value {
     // meta.encryption is the only plaintext record and keeps its key name.
     let remote_key = if logical == sync::ENCRYPTION_KEY {

@@ -681,6 +681,52 @@ pub struct State {
     /// Cache for records without their own clock: logical key to last synced value and time.
     #[serde(default)]
     pub cache: BTreeMap<String, Cached>,
+    /// Logical key to the local time up to which this device already saw the remote record.
+    #[serde(default)]
+    pub pushed_at: BTreeMap<String, u64>,
+    /// Timestamp of the remote passphrase check record that was verified last.
+    #[serde(default)]
+    pub encryption_at: Option<u64>,
+    /// Newest first, capped at 20 entries.
+    #[serde(default, deserialize_with = "history_or_empty")]
+    pub history: Vec<Value>,
+}
+
+const HISTORY_LIMIT: usize = 20;
+
+// A damaged history entry list must not break the whole state file.
+fn history_or_empty<'de, D: serde::Deserializer<'de>>(
+    deserializer: D,
+) -> std::result::Result<Vec<Value>, D::Error> {
+    let value = Value::deserialize(deserializer)?;
+    Ok(value
+        .as_array()
+        .map(|history| history.iter().filter(|entry| entry.is_object()).cloned().collect())
+        .unwrap_or_default())
+}
+
+fn history_entry(result: &Value) -> Value {
+    let mut entry = json!({
+        "at": result["at"],
+        "ok": result["ok"],
+        "pushed": result["pushed"],
+        "pulled": result["pulled"],
+        "removed": result["removed"],
+        "ignored": result["ignored"],
+    });
+    if let Some(error) = result.get("error").filter(|error| !error.is_null()) {
+        entry["error"] = error.clone();
+    }
+    entry
+}
+
+/// Fields a finished run persists together with its result.
+#[derive(Default)]
+pub struct Update {
+    pub pending: Option<Vec<Value>>,
+    pub cache: Option<BTreeMap<String, Cached>>,
+    pub pushed_at: Option<BTreeMap<String, u64>>,
+    pub encryption_at: Option<u64>,
 }
 
 impl Default for State {
@@ -696,6 +742,9 @@ impl Default for State {
             last_result: None,
             pending: Vec::new(),
             cache: BTreeMap::new(),
+            pushed_at: BTreeMap::new(),
+            encryption_at: None,
+            history: Vec::new(),
         }
     }
 }
@@ -873,7 +922,12 @@ impl Sync {
         if let Ok(mut current) = self.secret.lock() {
             *current = Some(secret);
         }
-        Ok(())
+        // A new key has to re-verify the remote check on the next run.
+        {
+            let mut state = self.state_guard()?;
+            state.encryption_at = None;
+        }
+        self.save_state()
     }
 
     pub fn encryption(&self) -> Result<Value> {
@@ -947,22 +1001,25 @@ impl Sync {
         Ok(())
     }
 
-    pub fn finish(
-        &self,
-        result: &Value,
-        pending: Option<Vec<Value>>,
-        cache: Option<BTreeMap<String, Cached>>,
-    ) -> Result<()> {
+    pub fn finish(&self, result: &Value, update: Update) -> Result<()> {
         {
             let mut state = self.state_guard()?;
             state.last_sync_at = result["at"].as_u64();
             state.last_result = Some(result.clone());
-            if let Some(pending) = pending {
+            if let Some(pending) = update.pending {
                 state.pending = pending;
             }
-            if let Some(cache) = cache {
+            if let Some(cache) = update.cache {
                 state.cache = cache;
             }
+            if let Some(pushed_at) = update.pushed_at {
+                state.pushed_at = pushed_at;
+            }
+            if let Some(encryption_at) = update.encryption_at {
+                state.encryption_at = Some(encryption_at);
+            }
+            state.history.insert(0, history_entry(result));
+            state.history.truncate(HISTORY_LIMIT);
         }
         self.save_state()
     }
@@ -978,6 +1035,8 @@ impl Sync {
             state.last_result = None;
             state.pending = Vec::new();
             state.cache = BTreeMap::new();
+            state.pushed_at = BTreeMap::new();
+            state.encryption_at = None;
             state.device_id = device;
         }
         self.save_state()?;

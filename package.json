@@ -12,6 +12,7 @@
     "docs:test": "node scripts/test-docs.mjs",
     "docs:preview": "node scripts/preview-docs.mjs",
     "test:plugins": "cargo build --manifest-path src-tauri/crates/hpp/Cargo.toml --example dev_host && node scripts/test-plugins.mjs",
+    "test:sync-plugins": "node tests/sync-plugin-harness.mjs",
     "test:experience": "cargo build --manifest-path src-tauri/crates/hpp/Cargo.toml --example dev_host && node scripts/test-plugins.mjs --experience",
     "test:frontend": "cargo build --manifest-path src-tauri/crates/hpp/Cargo.toml --example dev_host && node scripts/test-plugins.mjs --frontend",
     "tauri": "tauri",

@@ -1,4 +1,4 @@
-import { pluginCommand } from "./client";
+import { pluginCommand, pluginError } from "./client";
 import type { SyncRunResult, SyncScope, SyncState } from "./protocol";
 import { applyAppPrefs, collectAppPrefs } from "./syncScope";
 
@@ -22,14 +22,30 @@ export function consumeSyncFocus() { const requested = focusRequested; focusRequ
 function publish() { for (const listener of listeners) listener(); window.dispatchEvent(new Event("hpp.sync.changed")); }
 export function subscribeSync(listener: () => void) { listeners.add(listener); return () => { listeners.delete(listener); }; }
 export function syncSnapshot(): SyncSnapshot { return { state, running }; }
-function formatSyncTime(at: number) {
+export function formatSyncTime(at: number) {
   const date = new Date(at), now = new Date(), time = `${String(date.getHours()).padStart(2, "0")}:${String(date.getMinutes()).padStart(2, "0")}`;
   return date.toDateString() === now.toDateString() ? `今天 ${time}` : `${date.getMonth() + 1}月${date.getDate()}日 ${time}`;
+}
+/** 用户能看懂的一句话。同步失败只影响同步本身，本机片库与偏好不动。 */
+const FAILURE_TEXT: Record<string, string> = {
+  RATE_LIMITED: "另一台设备正在同步，稍后再试",
+  AUTH_INVALID: "同步口令或插件凭据不正确，请检查设置",
+  AUTH_REQUIRED: "请先设置同步口令",
+  NETWORK: "网络不可用，稍后会自动重试",
+  TIMEOUT: "网络超时，稍后会自动重试",
+  STORAGE_FULL: "本机存储空间不足",
+};
+export function syncFailureText(code: string, message?: string): string {
+  return FAILURE_TEXT[code] || message || "同步失败";
+}
+export function syncErrorMessage(error: unknown): string {
+  const failure = error as { code?: string; message?: string } | null;
+  return failure?.code ? `${syncFailureText(failure.code, failure.message)}（${failure.code}）` : pluginError(error);
 }
 export function syncStatusLine(snapshot: SyncSnapshot): SyncStatusLine {
   if (snapshot.running) return { text: "正在同步…", tone: "busy" };
   const result = snapshot.state?.lastResult;
-  if (result && !result.ok) return { text: result.error ? `${result.error.message}（${result.error.code}）` : "同步失败", tone: "error" };
+  if (result && !result.ok) return { text: result.error ? `${syncFailureText(result.error.code, result.error.message)}（${result.error.code}）` : "同步失败", tone: "error" };
   if (snapshot.state?.lastSyncAt) return { text: `已同步 · ${formatSyncTime(snapshot.state.lastSyncAt)}`, tone: "idle" };
   return { text: snapshot.state?.enabled ? "尚未同步" : "未启用", tone: "idle" };
 }

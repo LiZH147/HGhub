@@ -13,6 +13,7 @@ src-tauri/crates/*/target/
 .tmp/
 .tmp-test/
 .webdav-fixture/
+.sync-http-data/
 .wv2test/
 .device-a/
 dist-sync-v1/

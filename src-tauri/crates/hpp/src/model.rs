@@ -742,6 +742,14 @@ pub(crate) fn validate_result_with_warnings(
             o.insert("missing".into(), missing);
             Ok(Value::Object(o))
         }
+        // Optional lock hooks: they may return nothing at all.
+        "sync.begin" | "sync.end" => {
+            if v.is_null() || v.is_object() {
+                Ok(if v.is_null() { json!({}) } else { v })
+            } else {
+                Err(PluginError::internal(format!("{method} 必须返回对象或 null")))
+            }
+        }
         "sync.put" => {
             if v.is_null() {
                 return Ok(json!({}));

@@ -81,6 +81,8 @@ sync: {
   list(params: { prefix?: string; cursor?: string }, ctx): Page<{ key: string; updatedAt: number }>
   get(params: { keys: string[] }, ctx): { records: SyncRecord[]; missing: string[] }
   put(params: { records: SyncRecord[] }, ctx): { ignored?: { key: string; reason: string }[] }
+  begin?(params: { deviceId: string; mode: "full" | "pull" }, ctx): void   // 可选加锁
+  end?(params: { deviceId: string }, ctx): void
 }
 
 interface SyncRecord {
@@ -104,7 +106,12 @@ interface SyncRecord {
 6. 计算待拉取：远端有、且本地缺或远端更新。`sync.get` 分批拉取 → 解密 → 合并（§8）。
 7. 应用本地：`library.sync_load`、`manager.plugin_settings_apply`、安装清单只更新"待补齐"视图，不自动安装。
 8. `sync.put` 分批推送变化记录（含墓碑）。
-9. 写 `state.json` 的 `lastSyncAt`/`lastResult`，返回 `sync.run` 结果。
+9. 写 `state.json` 的 `lastSyncAt`/`lastResult`/`history`，返回 `sync.run` 结果。
+
+补充两条 v2 约定：
+
+- **加锁**：插件实现 `sync.begin`/`sync.end` 时，第 2 步之前 `begin`，第 9 步之后无论成败都尽力 `end`。`begin` 抛 `RATE_LIMITED` → 自动触发跳过本轮（写 `lastResult.ok=false` + error），手动触发把错误返回用户。
+- **增量跳过**：`state.json` 维护 `pushedAt`（逻辑键 → 本机成功推送的毫秒时间）。第 6 步只拉取「远端 `list.updatedAt` 大于该键水位」或「没有水位」的记录；首次同步全量。推送成功后写入水位。水位用本机时钟，宁可多拉一次也不漏。
 
 ## 7 墓碑表
 
@@ -190,6 +197,8 @@ interface SyncState {
                 error: { code: string; message: string } | null } | null;
   passphraseSet: boolean;                  // 派生字段，不在 state.json 里持久化
   pending: { id: string; name: string; version: string; source?: string }[];  // 远端有、本机没装的插件
+  history: { at: number; ok: boolean; pushed: number; pulled: number; removed: number; ignored: number;
+             error: { code: string; message: string } | null }[];   // 最近 20 条，新在前
 }
 ```
 

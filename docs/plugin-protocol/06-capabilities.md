@@ -576,6 +576,9 @@ sync: {
   list(params: { prefix?: string; cursor?: string }, ctx): Page<{ key: string; updatedAt: number }>
   get(params: { keys: string[] }, ctx): { records: SyncRecord[]; missing: string[] }
   put(params: { records: SyncRecord[] }, ctx): { ignored?: { key: string; reason: string }[] }
+  // 可选：远端加锁。存在时宿主在一次同步前后各调用一次；缺省则不加锁。
+  begin?(params: { deviceId: string; mode: "full" | "pull" }, ctx): void
+  end?(params: { deviceId: string }, ctx): void
 }
 
 interface SyncRecord {
@@ -594,5 +597,6 @@ interface SyncRecord {
 - `key` 由宿主生成（不可逆映射），插件必须当作不透明字符串：不得假设它与作品 ID 有关，也不得改写或解析。
 - 记录值由宿主加密，插件不得要求宿主提供明文，也不得尝试解密；远端只需保证按 `key` 覆盖写、按 `key` 读回。
 - 同一设备两次自动同步的间隔、批量上限与失败退避由宿主限制（[03 §3](03-host-rules.md)），插件不需要自己限速。
+- **可选加锁**：实现 `begin`/`end` 时，宿主在一次同步开始前调用 `begin`、结束（无论成败）后尽力调用 `end`。`begin` 抛 `RATE_LIMITED` 表示另一台设备正在同步：自动触发会跳过本轮并把原因写进状态，手动触发直接把错误返回用户。锁必须有超时兜底，不能因为一次异常同步把其他设备永久卡住。
 - 同步状态（上次成功时间、错误码）由宿主界面呈现，插件不需要 `ui` 能力；服务器地址、账号等配置用 `meta.settings` 声明（`password` 项由宿主掩码保存）。
 - 同步失败只影响同步状态，不影响播放与片库读写。缺少凭据抛 `AUTH_REQUIRED`，凭据被拒抛 `AUTH_INVALID`/`AUTH_EXPIRED`，宿主据此引导用户修改。

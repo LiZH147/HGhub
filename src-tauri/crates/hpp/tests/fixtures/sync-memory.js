@@ -9,21 +9,41 @@ export const meta = {
 };
 
 const PREFIX = "remote:";
+const LOCK = PREFIX + "__lock__";
 
-export default (hg) => ({
+export default (hg) => {
+  // Call counters and an order log let the tests see exactly what the host asked for.
+  const bump = async (name) => {
+    const current = await hg.storage.get("calls:" + name);
+    await hg.storage.set("calls:" + name, typeof current === "number" ? current + 1 : 1);
+  };
+  const trace = async (entry) => {
+    const current = await hg.storage.get("calls:log");
+    await hg.storage.set("calls:log", (current ? current + "," : "") + entry);
+  };
+  return {
   sync: {
     async list() {
       const items = [];
-      const keys = await hg.storage.keys(PREFIX);
-      for (const key of keys) {
+      for (const key of await hg.storage.keys(PREFIX)) {
+        const name = key.slice(PREFIX.length);
+        if (name.startsWith("__")) continue;
         const record = await hg.storage.get(key);
         if (record && typeof record.updatedAt === "number") {
-          items.push({ key: key.slice(PREFIX.length), updatedAt: record.updatedAt });
+          items.push({ key: name, updatedAt: record.updatedAt });
         }
       }
       return { items };
     },
     async get({ keys }) {
+      await bump("get");
+      if (keys.includes("__calls__")) {
+        const counts = [];
+        for (const name of ["get", "put", "begin", "end"]) {
+          counts.push(name + "=" + ((await hg.storage.get("calls:" + name)) || 0));
+        }
+        return { records: [], missing: [counts.join(",") + ",log=" + ((await hg.storage.get("calls:log")) || "")] };
+      }
       const records = [];
       const missing = [];
       for (const key of keys) {
@@ -37,6 +57,7 @@ export default (hg) => ({
       return { records, missing };
     },
     async put({ records }) {
+      await bump("put");
       for (const record of records) {
         await hg.storage.set(PREFIX + record.key, {
           key: record.key,
@@ -48,5 +69,19 @@ export default (hg) => ({
       }
       return {};
     },
+    async begin() {
+      await bump("begin");
+      await trace("begin");
+      if (await hg.storage.get(LOCK)) {
+        throw new hg.PluginError("RATE_LIMITED", "另一台设备正在同步");
+      }
+      return {};
+    },
+    async end() {
+      await bump("end");
+      await trace("end");
+      return {};
+    },
   },
-});
+  };
+};

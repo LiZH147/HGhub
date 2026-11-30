@@ -172,6 +172,7 @@
       }
       for(const[space,names]of Object.entries(methods))for(const name of names)if(typeof plugin[space]?.[name]==="function")available.push(`${space}.${name}`);
       if(typeof plugin.transformResource==="function")available.push("transformResource");
+      for(const name of ["begin","end"])if(typeof plugin.sync?.[name]==="function")available.push("sync."+name);
       const required=meta.kind==="resolver"?["resolver.resolve"]:meta.kind==="sync"?["sync.list","sync.get","sync.put"]:available.some(x=>x.startsWith("media."))?["media.getDetail","media.resolvePlayback"]:[];
       if(meta.kind==="source"&&!required.length&&!available.includes("live.resolve"))throw new PluginError("INTERNAL","数据源至少实现 media 或 live");
       if(meta.kind==="source"&&!available.includes("media.getDetail")&&["home.getSections","catalog.list","search.search","feed.list","library.listMedia"].some(m=>available.includes(m)))throw new PluginError("INTERNAL","返回点播条目的能力要求同时实现 media");

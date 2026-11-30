@@ -4,11 +4,10 @@ import { IChevR, IDownload, ILockF, IPhone, IRefresh, ITrash } from "../icons";
 import { Toggle } from "../components/ui";
 import { Notice } from "./BrowsePages";
 import { useHost } from "./HostContext";
-import { pluginError } from "./client";
-import type { SyncScope } from "./protocol";
+import type { SyncHistoryEntry, SyncScope } from "./protocol";
 import {
-  configureSync, consumeSyncFocus, loadSyncState, overwriteRemote, resetRemote, runSync,
-  setSyncPassphrase, subscribeSync, syncSnapshot, syncStatusLine, type SyncConfigureChanges,
+  configureSync, consumeSyncFocus, formatSyncTime, loadSyncState, overwriteRemote, resetRemote, runSync,
+  setSyncPassphrase, subscribeSync, syncSnapshot, syncErrorMessage, syncFailureText, syncStatusLine, type SyncConfigureChanges,
 } from "./syncClient";
 
 const SCOPES: { key: keyof SyncScope; title: string; description: string }[] = [
@@ -26,7 +25,7 @@ export default function SettingsSync({ manage, manageImport }: { manage: () => v
   const [passphrase, setPassphrase] = useState(""), [label, setLabel] = useState("");
   useEffect(() => {
     const off = subscribeSync(() => setSnapshot(syncSnapshot()));
-    void loadSyncState().catch(e => setError(pluginError(e)));
+    void loadSyncState().catch(e => setError(syncErrorMessage(e)));
     return off;
   }, []);
   useEffect(() => { if (consumeSyncFocus()) requestAnimationFrame(() => group.current?.scrollIntoView({ block: "start" })); }, []);
@@ -34,13 +33,14 @@ export default function SettingsSync({ manage, manageImport }: { manage: () => v
   useEffect(() => { setLabel(state?.deviceLabel || ""); }, [state?.deviceLabel]);
   const task = async (name: string, work: () => Promise<unknown>) => {
     setBusy(name); setError(""); setNotice("");
-    try { await work(); } catch (e) { setError(pluginError(e)); } finally { setBusy(""); }
+    try { await work(); } catch (e) { setError(syncErrorMessage(e)); } finally { setBusy(""); }
   };
   const configure = (changes: SyncConfigureChanges) => task("配置", () => configureSync(changes));
   const selected = plugins.find(plugin => plugin.meta.id === state?.pluginId)?.meta.id ?? plugins[0]?.meta.id ?? "";
   const loaded = !!state, ready = !!state?.enabled && !!state?.passphraseSet && !!state?.pluginId;
   const hint = !state ? "" : !state.pluginId ? "先选择同步插件" : !state.passphraseSet ? "先设置同步口令" : !state.enabled ? "启用同步后可手动触发" : "";
-  const status = syncStatusLine(snapshot);
+  const status = syncStatusLine(snapshot), history = state?.history ?? [];
+  const counts = (entry: SyncHistoryEntry) => [`推送 ${entry.pushed}`, `拉取 ${entry.pulled}`, ...(entry.removed ? [`删除 ${entry.removed}`] : []), ...(entry.ignored ? [`忽略 ${entry.ignored}`] : [])].join(" · ");
   if (!plugins.length) return <div ref={group}><Section title="同步">
     <Setting icon={<IRefresh size={16}/>} title="安装同步插件" description="同步需要 kind 为 sync 的插件，记录存在你自己的服务器上"><button className="pressable text-[12px] text-primary" onClick={manage}>前往插件中心</button></Setting>
   </Section></div>;
@@ -85,6 +85,13 @@ export default function SettingsSync({ manage, manageImport }: { manage: () => v
         <button className="pressable disabled:opacity-50" disabled={!ready || !!busy} onClick={() => { if (window.confirm("清空远端全部记录？其他设备同步后会变成空数据，本机内容保留。")) void task("reset", () => resetRemote()); }}>{busy === "reset" ? "清空中…" : "清空远端记录"}</button>
       </div>
     </Setting>
+    <details className="px-3.5 py-3"><summary className="text-[12.5px] cursor-pointer">同步历史</summary><div className="mt-2 text-[11px] text-mut">
+      {history.length ? history.map((entry, index) => <div className="flex items-baseline gap-2 py-1" key={`${entry.at}-${index}`}>
+        <span className="shrink-0">{formatSyncTime(entry.at)}</span>
+        <span className={entry.ok ? "shrink-0" : "shrink-0 text-danger"}>{entry.ok ? "成功" : "失败"}</span>
+        <span className="flex-1 break-all">{entry.ok ? counts(entry) : entry.error ? `${syncFailureText(entry.error.code, entry.error.message)}（${entry.error.code}）` : "同步失败"}</span>
+      </div>) : <p>还没有同步记录</p>}
+    </div></details>
   </Section>
   {error && <div className="mt-2 px-1"><Notice error={error}/></div>}
   {notice && <p role="status" className="mt-2 px-1 text-[11px] text-mut">{notice}</p>}
