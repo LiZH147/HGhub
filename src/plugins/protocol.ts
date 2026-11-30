@@ -1,4 +1,4 @@
-/** HPP 1.0 draft public contract. Development-host support is tracked in docs/plugin-protocol/IMPLEMENTATION.md. */
+/** HPP 1.1 public contract types; `kind: "sync"` 是 1.1 的次版本增量。Development-host support is tracked in docs/plugin-protocol/IMPLEMENTATION.md. */
 export type Json = null | boolean | number | string | Json[] | { [key: string]: Json | undefined };
 export type TransferValue = null | boolean | number | string | Uint8Array | TransferValue[] | { [key: string]: TransferValue | undefined };
 export type ErrorCode = "AUTH_REQUIRED" | "AUTH_INVALID" | "AUTH_EXPIRED" | "NOT_FOUND" | "CONTENT_LOCKED" | "RATE_LIMITED" | "UPSTREAM_ERROR" | "UPSTREAM_CHANGED" | "INTERACTION_REQUIRED" | "NETWORK" | "TIMEOUT" | "CANCELLED" | "INVALID_ARGUMENT" | "UNSUPPORTED" | "INTERNAL" | "STORAGE_FULL";
@@ -10,7 +10,7 @@ export interface Setting {
   options?: { value: string; label: string }[];
 }
 export interface PluginMeta {
-  id: string; name: string; version: string; protocol: 1; kind?: "source" | "resolver";
+  id: string; name: string; version: string; protocol: 1; kind?: "source" | "resolver" | "sync";
   description?: string; author?: string; homepage?: string; updateUrl?: string; matches?: string[]; linkDomains?: string[];
   defaultHeaders?: Record<string, string>; timeouts?: Partial<Record<"read" | "playback" | "login" | "transform", number>>;
   features?: string[]; requires?: { type: "feature" | "api"; name: string }[];
@@ -71,6 +71,20 @@ export type InteractTarget = Exclude<CommentTarget, { kind: "replies" }>;
 export interface Channel { id: string; name: string; logo?: ImageRef; number?: number; groupId?: string; now?: string }
 export interface Programme { title: string; startAt: number; endAt: number; description?: string }
 export interface TransformParams { kind: "image" | "playlist" | "segment" | "key"; name: string; state?: Json; url: string; contentType?: string; data: Uint8Array }
+export interface SyncScope { library: boolean; prefs: boolean; pluginSettings: boolean; installed: boolean }
+export interface SyncRecord { key: string; updatedAt: number; deviceId: string; deleted?: true; value?: Json }
+export interface SyncRunResult {
+  ok: boolean; pushed: number; pulled: number; removed: number; ignored: number; at: number;
+  error: { code: string; message: string } | null;
+  /** Present only when the host wrote preferences back and they actually changed. */
+  applied?: { appPrefs?: Record<string, Json> };
+}
+export interface SyncPendingPlugin { id: string; name: string; version: string; source?: string; updateUrl?: string }
+export interface SyncState {
+  deviceId: string; deviceLabel: string; enabled: boolean; pluginId: string | null; scope: SyncScope;
+  autoIntervalMin: number; lastSyncAt: number | null; lastResult: SyncRunResult | null;
+  passphraseSet: boolean; pending: SyncPendingPlugin[];
+}
 export interface Plugin {
   media?: { getDetail: Method<{ id: string }, MediaDetail>; resolvePlayback: Method<PlaybackParams, PlaybackInfo>; listEpisodes?: Method<PageParams & { mediaId: string; playlistId: string }, Page<Episode>>; matchUrl?: Method<{ url: string }, { mediaId: string; episodeId?: string } | null> };
   resolver?: { resolve: Method<{ url: string; headers?: Record<string, string>; serverId?: string; reason: PlaybackReason; codecs: Codec[]; maxHeight?: number }, PlaybackInfo> };
@@ -86,6 +100,11 @@ export interface Plugin {
   library?: { listMedia: Method<PageParams & { kind: "favorites" | "likes" | "history"; folderId?: string }, Page<MediaItem>>; listFolders?: Method<Record<string, never>, { id: string; label: string; count?: number }[]>; listFollowing?: Method<PageParams, Page<Author>> };
   progress?: { report: Method<{ mediaId: string; episodeId: string; positionSec: number; durationSec?: number; event: "start" | "heartbeat" | "pause" | "end" }, void> };
   updates?: { check: Method<{ items: { mediaId: string; episodeCount?: number; updatedAt?: number }[] }, { mediaId: string; episodeCount?: number; updatedAt?: number; latestLabel?: string }[]> };
+  sync?: {
+    list: Method<{ prefix?: string; cursor?: string }, Page<{ key: string; updatedAt: number }>>;
+    get: Method<{ keys: string[] }, { records: SyncRecord[]; missing: string[] }>;
+    put: Method<{ records: SyncRecord[] }, { ignored?: { key: string; reason: string }[] }>;
+  };
   endpoints?: { list: Method<{ refresh?: boolean }, Endpoint[]> };
   ui?: { getActions: Method<Record<string, never>, { id: string; label: string; description?: string; form: Form }[]>; submit: Method<{ actionId: string; values: Record<string, string> }, { status: "ok"; message?: string } | { status: "next"; form: Form }> };
   transformResource?: Method<TransformParams, { data: Uint8Array; contentType?: string }>;

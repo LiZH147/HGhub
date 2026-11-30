@@ -167,3 +167,32 @@ interface SyncRecord {
 8. 安装清单：B 缺某插件 → 出现"待补齐"，点击后走导入流程。
 9. 断网 / 401 / 超时：只影响同步状态，播放与片库读写正常。
 10. 换口令：远端记录全部用新密钥重写，旧口令设备报错且不覆盖数据。
+
+## 12 IPC 动作（界面 → 宿主，走 `hpp_manage`）
+
+| 动作 | 入参 | 返回 |
+| --- | --- | --- |
+| `sync.state` | — | `SyncState` |
+| `sync.configure` | `{ enabled?, pluginId?, deviceLabel?, scope?, autoIntervalMin? }` | `SyncState` |
+| `sync.passphrase.set` | `{ passphrase }` | `SyncState` |
+| `sync.run` | `{ requestId, appPrefs, mode?: "full" \| "pull" }` | `SyncRunResult` |
+| `sync.reset.remote` | `{ requestId }` | `SyncRunResult` |
+| `sync.overwrite.remote` | `{ requestId }` | `SyncRunResult` |
+| `sync.forget` | — | `SyncState` |
+
+```ts
+interface SyncState {
+  deviceId: string; deviceLabel: string; enabled: boolean; pluginId: string | null;
+  scope: { library: boolean; prefs: boolean; pluginSettings: boolean; installed: boolean };
+  autoIntervalMin: number;                 // 0 表示关闭；最小 30
+  lastSyncAt: number | null;
+  lastResult: { ok: boolean; pushed: number; pulled: number; removed: number; ignored: number; at: number;
+                error: { code: string; message: string } | null } | null;
+  passphraseSet: boolean;                  // 派生字段，不在 state.json 里持久化
+  pending: { id: string; name: string; version: string; source?: string }[];  // 远端有、本机没装的插件
+}
+```
+
+- `mode` 省略时按 `full`（先拉后推）。`pull` 只拉不推。`reset.remote` / `overwrite.remote` 不收 `appPrefs`，按本机当前状态执行。
+- `SyncRunResult.applied.appPrefs` 只在偏好确有变化时出现；界面写回后派发 `hpp.sync.applied`。
+- 业务失败（网络、凭据、口令不符）一律 `ok: false` + `error`，不抛异常；只有参数非法才抛 `INVALID_ARGUMENT`。

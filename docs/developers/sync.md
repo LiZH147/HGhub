@@ -73,6 +73,7 @@ export default function (hg) {
 - 需要 `hg.http` 的 `PROPFIND`（列目录，带 `Depth: 1`）与 `MKCOL`（建目录），宿主 1.1 起支持。
 - 首次同步逐级建目录时，已存在的集合会返回 `405`，按成功处理。
 - 坚果云：地址填 `https://dav.jianguoyun.com/dav/`，密码用账号里的**应用专用密码**，不要用登录密码。
+- 自建 NAS 只有 http 时可以声明 `allowInsecureHttp`，但凭据会明文上网；能上 https 就不要走 http。
 - `credentials: "omit"` + 显式 `Authorization` 头，不要把凭据交给 Cookie 罐。
 
 ## 测试

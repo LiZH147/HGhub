@@ -3,7 +3,7 @@ use crate::{
     native::Logs,
     network::Network,
     runtime::{self, Worker},
-    store::{atomic_write, Store},
+    store::{atomic_write, now, Store},
     wire::Transfer,
     PluginError, Result,
 };
@@ -79,6 +79,49 @@ pub struct PluginManager {
     pub(crate) resolver_preferences: crate::resolver_preferences::ResolverPreferences,
     pub sessions: crate::media::MediaSessions,
     pub library: crate::library::Library,
+    pub sync: Arc<crate::sync::Sync>,
+}
+
+/// Sync run shape: Pull only merges, Overwrite stamps and pushes, Reset tombstones everything.
+#[derive(Clone, Copy, PartialEq)]
+pub enum SyncMode {
+    Full,
+    Pull,
+    Overwrite,
+    Reset,
+}
+
+#[derive(Default)]
+struct SyncRun {
+    pushed: usize,
+    pulled: usize,
+    removed: usize,
+    ignored: usize,
+    applied: Option<Value>,
+}
+
+impl SyncRun {
+    fn result(&self, at: u64, error: Option<Value>) -> Value {
+        let mut out = json!({
+            "ok": error.is_none(),
+            "pushed": self.pushed,
+            "pulled": self.pulled,
+            "removed": self.removed,
+            "ignored": self.ignored,
+            "at": at,
+            "error": error,
+        });
+        if let Some(applied) = &self.applied {
+            out["applied"] = applied.clone();
+        }
+        out
+    }
+}
+
+struct SyncDone {
+    run: SyncRun,
+    pending: Option<Vec<Value>>,
+    cache: Option<BTreeMap<String, crate::sync::Cached>>,
 }
 impl PluginManager {
     pub fn open(root: PathBuf) -> Result<Self> {
@@ -118,7 +161,9 @@ impl PluginManager {
             installed.error = error;
             plugins.insert(indexed.id, Arc::new(tokio::sync::Mutex::new(installed)));
         }
-        let library = crate::library::Library::open(root.join("library.json"))?;
+        let sync = Arc::new(crate::sync::Sync::open(root.join("sync"))?);
+        let library =
+            crate::library::Library::open(root.join("library.json"))?.with_sync(sync.clone());
         let updater = updater::Updater::open(root.clone())?;
         let resolver_preferences = crate::resolver_preferences::ResolverPreferences::open(
             root.join("resolver-preferences.json"),
@@ -138,6 +183,7 @@ impl PluginManager {
             resolver_preferences,
             sessions: Default::default(),
             library,
+            sync,
         })
     }
     pub fn with_web_login(mut self, provider: Arc<dyn crate::web_login::WebLoginProvider>) -> Self {
@@ -333,7 +379,8 @@ impl PluginManager {
             )
         };
         let mut w = spawn(p.entry.endpoint.clone()).await?;
-        if full && w.methods.contains(&"endpoints.list".into()) {
+        // A sync plugin serves records only: it never resolves an endpoint for content.
+        if full && p.entry.meta.kind != "sync" && w.methods.contains(&"endpoints.list".into()) {
             let result = w
                 .call(
                     uuid::Uuid::new_v4().to_string(),
@@ -859,6 +906,666 @@ impl PluginManager {
             return Err(PluginError::cancelled());
         }
         Ok(p.revision.clone())
+    }
+    pub async fn sync_state(&self) -> Value {
+        let state = self.sync.state();
+        json!({
+            "deviceId": state.device_id,
+            "deviceLabel": state.device_label,
+            "enabled": state.enabled,
+            "pluginId": state.plugin_id,
+            "scope": state.scope,
+            "autoIntervalMin": state.auto_interval_min,
+            "lastSyncAt": state.last_sync_at,
+            "lastResult": state.last_result,
+            "passphraseSet": self.sync.secret().is_some(),
+            "pending": state.pending,
+        })
+    }
+    pub async fn sync_configure(&self, config: crate::sync::Config) -> Result<Value> {
+        if let Some(Some(id)) = &config.plugin_id {
+            let kind = {
+                let plugin = self.get(id).await?;
+                let plugin = plugin.lock().await;
+                plugin.entry.meta.kind.clone()
+            };
+            if kind != "sync" {
+                return Err(PluginError::invalid("只能选择同步插件"));
+            }
+        }
+        self.sync.configure(config)?;
+        Ok(self.sync_state().await)
+    }
+    // Derive once, locally. An existing remote encryption record owns the salt, so every device
+    // with the same passphrase derives the same key.
+    pub async fn sync_passphrase(&self, passphrase: &str) -> Result<Value> {
+        if passphrase.trim().is_empty() {
+            return Err(PluginError::invalid("同步口令不能为空"));
+        }
+        let state = self.sync.state();
+        let encryption = match state.plugin_id.as_deref().filter(|_| state.enabled) {
+            Some(plugin) => {
+                self.sync_remote_encryption(plugin, &uuid::Uuid::new_v4().to_string())
+                    .await?
+            }
+            None => None,
+        };
+        let (salt, iterations) = match &encryption {
+            Some(encryption) => (
+                crate::sync::salt_of(encryption)
+                    .ok_or_else(|| PluginError::internal("同步口令记录无效"))?,
+                crate::sync::iterations_of(encryption),
+            ),
+            None => (self.sync.local_salt(), crate::sync::ITERATIONS),
+        };
+        let key = crate::sync::derive_with(passphrase, &salt, iterations);
+        if let Some(encryption) = &encryption {
+            if !crate::sync::check_matches(&key, &encryption["check"]) {
+                return Err(PluginError::new("AUTH_INVALID", "同步口令不正确"));
+            }
+        }
+        self.sync.store_secret(&key, &salt, iterations)?;
+        Ok(self.sync_state().await)
+    }
+    pub async fn sync_run(
+        &self,
+        request_id: String,
+        prefs: BTreeMap<String, Value>,
+        mode: SyncMode,
+    ) -> Value {
+        self.sync_finish(request_id, prefs, mode).await
+    }
+    pub async fn sync_reset_remote(&self, request_id: String) -> Value {
+        self.sync_finish(request_id, BTreeMap::new(), SyncMode::Reset)
+            .await
+    }
+    pub async fn sync_overwrite_remote(&self, request_id: String) -> Value {
+        self.sync_finish(request_id, BTreeMap::new(), SyncMode::Overwrite)
+            .await
+    }
+    pub async fn sync_forget(&self) -> Result<Value> {
+        self.sync.reset()?;
+        Ok(self.sync_state().await)
+    }
+    // Business failures are returned in the result, never thrown.
+    async fn sync_finish(
+        &self,
+        request_id: String,
+        prefs: BTreeMap<String, Value>,
+        mode: SyncMode,
+    ) -> Value {
+        let at = now();
+        let done = self.sync_execute(&request_id, prefs, mode).await;
+        let (result, pending, cache) = match done {
+            Ok(done) => (done.run.result(at, None), done.pending, done.cache),
+            Err(error) => (
+                SyncRun::default().result(
+                    at,
+                    Some(json!({ "code": error.code, "message": error.message })),
+                ),
+                None,
+                None,
+            ),
+        };
+        let mut state_result = result.clone();
+        if let Some(object) = state_result.as_object_mut() {
+            object.remove("applied");
+        }
+        if let Err(error) = self.sync.finish(&state_result, pending, cache) {
+            return SyncRun::default().result(
+                at,
+                Some(json!({ "code": error.code, "message": error.message })),
+            );
+        }
+        result
+    }
+    async fn sync_call(
+        &self,
+        id: &str,
+        method: &str,
+        params: Value,
+        request_id: &str,
+    ) -> Result<Value> {
+        self.call(id, method, params, format!("{request_id}:{method}"))
+            .await
+    }
+    async fn sync_remote_encryption(
+        &self,
+        plugin: &str,
+        request_id: &str,
+    ) -> Result<Option<Value>> {
+        let result = self
+            .sync_call(
+                plugin,
+                "sync.get",
+                json!({ "keys": [crate::sync::ENCRYPTION_KEY] }),
+                request_id,
+            )
+            .await?;
+        Ok(result["records"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .find(|record| record["key"] == crate::sync::ENCRYPTION_KEY)
+            .and_then(|record| record.get("value"))
+            .cloned())
+    }
+    // Passphrase check first: a mismatch must not write a single remote record.
+    async fn sync_execute(
+        &self,
+        request_id: &str,
+        prefs: BTreeMap<String, Value>,
+        mode: SyncMode,
+    ) -> Result<SyncDone> {
+        let state = self.sync.state();
+        if !state.enabled {
+            return Err(PluginError::new("UNSUPPORTED", "同步未启用"));
+        }
+        let plugin = state
+            .plugin_id
+            .clone()
+            .ok_or_else(|| PluginError::new("UNSUPPORTED", "未选择同步插件"))?;
+        let secret = self
+            .sync
+            .secret()
+            .ok_or_else(|| PluginError::new("AUTH_REQUIRED", "请先设置同步口令"))?;
+        let key = secret.bytes()?;
+        let at = now();
+        let mut run = SyncRun::default();
+        match self.sync_remote_encryption(&plugin, request_id).await? {
+            Some(encryption) => {
+                if !crate::sync::check_matches(&key, &encryption["check"]) {
+                    return Err(PluginError::new("AUTH_INVALID", "同步口令不正确"));
+                }
+            }
+            None => {
+                let record = json!({
+                    "key": crate::sync::ENCRYPTION_KEY,
+                    "updatedAt": at,
+                    "deviceId": state.device_id,
+                    "value": self.sync.encryption()?,
+                });
+                self.sync_call(
+                    &plugin,
+                    "sync.put",
+                    json!({ "records": [record] }),
+                    request_id,
+                )
+                .await?;
+                run.pushed += 1;
+            }
+        }
+        let mut remote_index: BTreeMap<String, u64> = BTreeMap::new();
+        if mode != SyncMode::Overwrite {
+            let mut cursor: Option<String> = None;
+            // Upstream-friendly: at most three list pages per run.
+            for _ in 0..3 {
+                let mut params = json!({});
+                if let Some(cursor) = &cursor {
+                    params["cursor"] = json!(cursor);
+                }
+                let page = self
+                    .sync_call(&plugin, "sync.list", params, request_id)
+                    .await?;
+                for item in page["items"].as_array().into_iter().flatten() {
+                    if let (Some(key), Some(updated)) =
+                        (item["key"].as_str(), item["updatedAt"].as_u64())
+                    {
+                        remote_index.insert(key.to_string(), updated);
+                    }
+                }
+                cursor = page["next"].as_str().map(String::from);
+                if cursor.is_none() {
+                    break;
+                }
+            }
+        }
+        let mut cache = state.cache.clone();
+        let mut local = Vec::new();
+        if state.scope.library {
+            local.extend(crate::sync::library_records(
+                &self.library.snapshot()?,
+                &state.device_id,
+            )?);
+        }
+        if state.scope.prefs {
+            for (name, value) in &prefs {
+                local.push(crate::sync::cache_record(
+                    &mut cache,
+                    format!("pref.app:{name}"),
+                    value.clone(),
+                    &state.device_id,
+                    at,
+                ));
+            }
+        }
+        if state.scope.plugin_settings {
+            for (logical, value) in self.sync_plugin_settings().await {
+                local.push(crate::sync::cache_record(
+                    &mut cache,
+                    logical,
+                    value,
+                    &state.device_id,
+                    at,
+                ));
+            }
+        }
+        if state.scope.installed {
+            for (logical, value) in self.sync_installed().await {
+                local.push(crate::sync::cache_record(
+                    &mut cache,
+                    logical,
+                    value,
+                    &state.device_id,
+                    at,
+                ));
+            }
+        }
+        let tombstones = self.sync.tombstones();
+        for (logical, tombstone) in &tombstones {
+            local.push(crate::sync::Record::tombstone(
+                logical,
+                tombstone.updated_at,
+                &tombstone.device_id,
+            ));
+        }
+        if mode == SyncMode::Reset {
+            // Remote keys are opaque, so every record is pulled once to learn its logical key.
+            let remote_keys = remote_index.keys().cloned().collect::<Vec<_>>();
+            let mut keys = local
+                .iter()
+                .filter(|record| !record.deleted)
+                .map(|record| record.key.clone())
+                .collect::<Vec<_>>();
+            for chunk in remote_keys.chunks(crate::sync::BATCH) {
+                keys.extend(
+                    self.sync_logical_keys(&plugin, chunk, &key, request_id, &mut run)
+                        .await?,
+                );
+            }
+            keys.sort();
+            keys.dedup();
+            keys.retain(|logical| logical != crate::sync::ENCRYPTION_KEY);
+            let tombstones = keys
+                .iter()
+                .map(|logical| crate::sync::Record::tombstone(logical, at, &state.device_id))
+                .collect::<Vec<_>>();
+            self.sync_push(&plugin, &key, &tombstones, request_id, &mut run)
+                .await?;
+            self.sync.record_tombstones(keys)?;
+            self.library.replace(crate::library::Data::default())?;
+            cache.clear();
+            self.sync.trim_tombstones()?;
+            return Ok(SyncDone {
+                run,
+                pending: Some(Vec::new()),
+                cache: Some(cache),
+            });
+        }
+        if mode == SyncMode::Overwrite {
+            let stamped = local
+                .iter()
+                .filter(|record| record.key != crate::sync::ENCRYPTION_KEY)
+                .map(|record| crate::sync::Record {
+                    updated_at: at,
+                    device_id: state.device_id.clone(),
+                    ..record.clone()
+                })
+                .collect::<Vec<_>>();
+            for record in &stamped {
+                if let Some(entry) = cache.get_mut(&record.key) {
+                    entry.updated_at = at;
+                    entry.device_id = state.device_id.clone();
+                }
+            }
+            self.sync_push(&plugin, &key, &stamped, request_id, &mut run)
+                .await?;
+            self.sync.trim_tombstones()?;
+            return Ok(SyncDone {
+                run,
+                pending: None,
+                cache: Some(cache),
+            });
+        }
+        let mut known: BTreeMap<String, u64> = BTreeMap::new();
+        for record in &local {
+            known.insert(crate::sync::opaque_key(&key, &record.key), record.updated_at);
+        }
+        // Equal stamps mean the same record was written by this device; only newer pulls.
+        // Association records are content-merged, so an equal stamp can still add members.
+        let mut wanted = Vec::new();
+        for (opaque, updated) in &remote_index {
+            if opaque == crate::sync::ENCRYPTION_KEY {
+                continue;
+            }
+            match known.get(opaque) {
+                None => wanted.push(opaque.clone()),
+                // updatedAt 0 means the plugin cannot tell, so the host pulls in full.
+                Some(current) if *updated == 0 || *updated > *current => {
+                    wanted.push(opaque.clone())
+                }
+                Some(_) => {}
+            }
+        }
+        wanted.truncate(crate::sync::round_limit());
+        let mut remote_seen: BTreeMap<String, crate::sync::Record> = BTreeMap::new();
+        let mut remote_records = Vec::new();
+        for chunk in wanted.chunks(crate::sync::BATCH) {
+            let result = self
+                .sync_call(
+                    &plugin,
+                    "sync.get",
+                    json!({ "keys": chunk }),
+                    request_id,
+                )
+                .await?;
+            for raw in result["records"].as_array().into_iter().flatten() {
+                let opaque = raw["key"].as_str().unwrap_or_default();
+                let Some(payload) =
+                    crate::sync::unseal(&key, opaque, &raw["value"]).filter(|_| {
+                        crate::sync::within_limit(&raw["value"])
+                    })
+                else {
+                    run.ignored += 1;
+                    continue;
+                };
+                let Some(record) = crate::sync::remote_record(raw, payload) else {
+                    run.ignored += 1;
+                    continue;
+                };
+                remote_seen.insert(opaque.to_string(), record.clone());
+                remote_records.push(record);
+            }
+        }
+        let merged = crate::sync::merge(&local, &remote_records, &tombstones);
+        run.pulled += merged.pulled;
+        run.removed += merged.removed;
+        self.sync.drop_tombstones(&merged.resurrected)?;
+        let pending = self
+            .sync_apply(&merged.records, &state, &mut cache, &mut run, &prefs)
+            .await?;
+        if mode != SyncMode::Pull {
+            let mut outgoing = Vec::new();
+            for record in &merged.records {
+                if record.key == crate::sync::ENCRYPTION_KEY {
+                    continue;
+                }
+                let opaque = crate::sync::opaque_key(&key, &record.key);
+                let differs = match remote_seen.get(&opaque) {
+                    Some(remote) => {
+                        remote.value != record.value
+                            || remote.deleted != record.deleted
+                            || record.updated_at > remote.updated_at
+                    }
+                    None => remote_index
+                        .get(&opaque)
+                        .is_none_or(|updated| *updated != record.updated_at),
+                };
+                if differs {
+                    outgoing.push(record.clone());
+                }
+            }
+            outgoing.truncate(crate::sync::round_limit());
+            self.sync_push(&plugin, &key, &outgoing, request_id, &mut run)
+                .await?;
+            self.sync.trim_tombstones()?;
+        }
+        Ok(SyncDone {
+            run,
+            pending: Some(pending),
+            cache: Some(cache),
+        })
+    }
+    async fn sync_logical_keys(
+        &self,
+        plugin: &str,
+        keys: &[String],
+        key: &[u8; 32],
+        request_id: &str,
+        run: &mut SyncRun,
+    ) -> Result<Vec<String>> {
+        let result = self
+            .sync_call(plugin, "sync.get", json!({ "keys": keys }), request_id)
+            .await?;
+        let mut out = Vec::new();
+        for raw in result["records"].as_array().into_iter().flatten() {
+            let opaque = raw["key"].as_str().unwrap_or_default();
+            match crate::sync::unseal(key, opaque, &raw["value"]) {
+                Some(payload) => out.push(payload.key),
+                None => run.ignored += 1,
+            }
+        }
+        Ok(out)
+    }
+    async fn sync_push(
+        &self,
+        plugin: &str,
+        key: &[u8; 32],
+        records: &[crate::sync::Record],
+        request_id: &str,
+        run: &mut SyncRun,
+    ) -> Result<()> {
+        let mut batch = Vec::new();
+        let mut bytes = 0;
+        for record in records {
+            let value = match crate::sync::envelope(record, key) {
+                Ok(value) => value,
+                Err(error) if error.code == "UNSUPPORTED" => {
+                    run.ignored += 1;
+                    continue;
+                }
+                Err(error) => return Err(error),
+            };
+            let size = serde_json::to_vec(&value).map_or(usize::MAX, |bytes| bytes.len());
+            if batch.len() == crate::sync::BATCH || bytes + size > crate::sync::BATCH_BYTES {
+                if !batch.is_empty() {
+                    let count = batch.len();
+                    let result = self
+                        .sync_call(
+                            plugin,
+                            "sync.put",
+                            json!({ "records": std::mem::take(&mut batch) }),
+                            request_id,
+                        )
+                        .await?;
+                    let ignored = result["ignored"].as_array().map_or(0, Vec::len);
+                    run.pushed += count.saturating_sub(ignored);
+                    run.ignored += ignored;
+                }
+                bytes = 0;
+            }
+            bytes += size;
+            batch.push(value);
+        }
+        if !batch.is_empty() {
+            let count = batch.len();
+            let result = self
+                .sync_call(plugin, "sync.put", json!({ "records": batch }), request_id)
+                .await?;
+            let ignored = result["ignored"].as_array().map_or(0, Vec::len);
+            run.pushed += count.saturating_sub(ignored);
+            run.ignored += ignored;
+        }
+        Ok(())
+    }
+    async fn sync_plugin_settings(&self) -> Vec<(String, Value)> {
+        let plugins = self.sync_plugin_list().await;
+        let mut out = Vec::new();
+        for plugin in plugins {
+            let plugin = plugin.lock().await;
+            let meta = &plugin.entry.meta;
+            let settings = Self::settings(&plugin.entry);
+            for setting in &meta.settings {
+                let (Some(name), Some(kind)) = (setting["key"].as_str(), setting["type"].as_str())
+                else {
+                    continue;
+                };
+                if kind == "password" {
+                    continue;
+                }
+                let Some(value) = settings.get(name) else {
+                    continue;
+                };
+                let logical = serde_json::to_string(&json!([meta.id, name])).unwrap();
+                out.push((format!("pref.plugin:{logical}"), value.clone()));
+            }
+        }
+        out
+    }
+    async fn sync_installed(&self) -> Vec<(String, Value)> {
+        let plugins = self.sync_plugin_list().await;
+        let mut out = Vec::new();
+        for plugin in plugins {
+            let plugin = plugin.lock().await;
+            let meta = &plugin.entry.meta;
+            let mut value = json!({ "id": meta.id, "name": meta.name, "version": meta.version });
+            if let Some(source) = &plugin.entry.source {
+                value["source"] = json!(source);
+            }
+            if let Some(url) = &meta.update_url {
+                value["updateUrl"] = json!(url);
+            }
+            out.push((format!("plugin.installed:{}", meta.id), value));
+        }
+        out
+    }
+    async fn sync_plugin_list(&self) -> Vec<Arc<tokio::sync::Mutex<Installed>>> {
+        self.plugins
+            .read()
+            .await
+            .values()
+            .cloned()
+            .collect::<Vec<_>>()
+    }
+    // Write merged records back: library whole-batch replace, prefs returned to the UI,
+    // plugin settings applied after per-setting validation, install list only for the pending view.
+    async fn sync_apply(
+        &self,
+        records: &[crate::sync::Record],
+        state: &crate::sync::State,
+        cache: &mut BTreeMap<String, crate::sync::Cached>,
+        run: &mut SyncRun,
+        current: &BTreeMap<String, Value>,
+    ) -> Result<Vec<Value>> {
+        if state.scope.library {
+            self.library.replace(crate::sync::library_data(records)?)?;
+        }
+        let mut installed = Vec::new();
+        for plugin in self.sync_plugin_list().await {
+            installed.push(plugin.lock().await.entry.meta.id.clone());
+        }
+        let mut prefs = serde_json::Map::new();
+        let mut settings: BTreeMap<String, BTreeMap<String, Value>> = BTreeMap::new();
+        let mut pending = Vec::new();
+        for record in records {
+            let kind = crate::sync::kind(&record.key);
+            if record.deleted {
+                cache.remove(&record.key);
+                continue;
+            }
+            let Some(value) = &record.value else { continue };
+            match kind {
+                crate::sync::Kind::PrefApp => {
+                    prefs.insert(
+                        record.key.trim_start_matches("pref.app:").into(),
+                        value.clone(),
+                    );
+                }
+                crate::sync::Kind::PrefPlugin => {
+                    match serde_json::from_str::<[String; 2]>(
+                        record.key.trim_start_matches("pref.plugin:"),
+                    ) {
+                        Ok([id, name]) => {
+                            settings.entry(id).or_default().insert(name, value.clone());
+                        }
+                        Err(_) => run.ignored += 1,
+                    }
+                }
+                crate::sync::Kind::Installed => {
+                    match value["id"].as_str() {
+                        Some(id) if !installed.iter().any(|installed| installed == id) => {
+                            pending.push(value.clone())
+                        }
+                        Some(_) => {}
+                        None => run.ignored += 1,
+                    }
+                }
+                _ => continue,
+            }
+            cache.insert(
+                record.key.clone(),
+                crate::sync::Cached {
+                    value: Some(value.clone()),
+                    updated_at: record.updated_at,
+                    device_id: record.device_id.clone(),
+                },
+            );
+        }
+        // The UI only reloads preference providers for values that actually changed.
+        prefs.retain(|name, value| current.get(name) != Some(value));
+        if state.scope.prefs && !prefs.is_empty() {
+            run.applied = Some(json!({ "appPrefs": prefs }));
+        }
+        if state.scope.plugin_settings {
+            self.sync_apply_settings(settings, run).await?;
+        }
+        Ok(if state.scope.installed { pending } else { Vec::new() })
+    }
+    async fn sync_apply_settings(
+        &self,
+        settings: BTreeMap<String, BTreeMap<String, Value>>,
+        run: &mut SyncRun,
+    ) -> Result<()> {
+        let mut touched = false;
+        for (id, values) in settings {
+            let Some(plugin) = self.plugins.read().await.get(&id).cloned() else {
+                // Remote records stay until the plugin is installed here.
+                continue;
+            };
+            let changed = {
+                let mut plugin = plugin.lock().await;
+                let mut changed = false;
+                for (name, value) in values {
+                    let setting = plugin
+                        .entry
+                        .meta
+                        .settings
+                        .iter()
+                        .find(|setting| setting["key"] == json!(name))
+                        .cloned();
+                    let Some(setting) = setting else {
+                        run.ignored += 1;
+                        continue;
+                    };
+                    if setting["type"] == json!("password") {
+                        run.ignored += 1;
+                        continue;
+                    }
+                    if model::validate_setting(&setting, &value).is_err() {
+                        run.ignored += 1;
+                        continue;
+                    }
+                    if plugin.entry.settings.get(&name) != Some(&value) {
+                        plugin.entry.settings.insert(name, value);
+                        changed = true;
+                    }
+                }
+                if changed {
+                    if let Some(worker) = plugin.worker.take() {
+                        worker.stop();
+                    }
+                    self.sessions.release_plugin(&id);
+                    plugin.error = None;
+                    plugin.revision = uuid::Uuid::new_v4().to_string();
+                }
+                changed
+            };
+            touched |= changed;
+        }
+        if touched {
+            self.save().await?;
+        }
+        Ok(())
     }
 }
 impl Drop for PluginManager {

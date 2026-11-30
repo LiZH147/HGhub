@@ -37,6 +37,8 @@ export function createProgressReporter(mediaId: string, send: (report: ProgressR
 
 export function pluginProgressReporter(pluginId: string, mediaId: string, enabled: boolean) {
   return createProgressReporter(mediaId, report => {
+    // Paused and finished playback both mean the progress is on disk; sync listens for this.
+    if (report.event === "pause" || report.event === "end") window.dispatchEvent(new Event("hpp.playback.paused"));
     if (enabled) void pluginCommand("call", {
       id: pluginId, method: "progress.report", args: report, requestId: crypto.randomUUID(),
     }, { notifyAuth: false }).catch(() => {});

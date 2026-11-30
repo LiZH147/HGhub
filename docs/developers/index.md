@@ -13,7 +13,7 @@ HGhub 管理界面、播放、网络、隔离与本地片库；插件负责站�
 5. [写一个同步插件](sync.md)：把片库、进度与配置存到自己的 WebDAV 或自建服务。
 6. [让 Agent 协助开发](agent.md)：安装公开技能包与复制提示词。
 
-当前应用 **0.0.5 / HPP 1.0.0-dev**。协议为草案，开发前阅读[当前支持状态](status.md)。
+当前应用 **0.0.5 / HPP 1.1.0**。协议为草案（1.1 新增多端同步用的 `sync` 能力），开发前阅读[当前支持状态](status.md)。
 
 [协议总览](../plugin-protocol/README.md) · [完整宿主 API](../plugin-protocol/04-host-api.md) · [内容模型](../plugin-protocol/05-content-model.md) · [本地构建与部署](deployment.md)
 

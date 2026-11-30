@@ -138,7 +138,7 @@
     scopes.delete(owner);
   }
   function errorValue(e){return e instanceof PluginError?{code:e.code,message:e.message,retryable:e.retryable,retryAfterSec:e.retryAfterSec,details:e.details}:{code:"INTERNAL",message:"插件执行失败",details:{message:String(e?.stack||e)}};}
-  const methods={media:["getDetail","resolvePlayback","listEpisodes","matchUrl"],live:["getGroups","listChannels","resolve","getProgrammes"],articles:["list","getDetail"],resolver:["resolve"],search:["search","getFilters","suggest","trending"],home:["getSections","listSection"],catalog:["getCategories","list","getFilters"],feed:["list"],endpoints:["list"],auth:["getMethods","submit","getProfile","logout"],ui:["getActions","submit"],library:["listMedia","listFolders","listFollowing"],progress:["report"],updates:["check"],comments:["list","send","like"],interact:["like","favorite","follow"]};
+  const methods={media:["getDetail","resolvePlayback","listEpisodes","matchUrl"],live:["getGroups","listChannels","resolve","getProgrammes"],articles:["list","getDetail"],resolver:["resolve"],search:["search","getFilters","suggest","trending"],home:["getSections","listSection"],catalog:["getCategories","list","getFilters"],feed:["list"],endpoints:["list"],auth:["getMethods","submit","getProfile","logout"],ui:["getActions","submit"],library:["listMedia","listFolders","listFollowing"],progress:["report"],updates:["check"],comments:["list","send","like"],interact:["like","favorite","follow"],sync:["list","get","put"]};
   const api={
     promiseHook(kind,p,parent){
       if(kind===0){const owner=current||promiseScopes.get(parent);if(owner)promiseScopes.set(p,owner);}
@@ -172,9 +172,9 @@
       }
       for(const[space,names]of Object.entries(methods))for(const name of names)if(typeof plugin[space]?.[name]==="function")available.push(`${space}.${name}`);
       if(typeof plugin.transformResource==="function")available.push("transformResource");
-      const required=meta.kind==="resolver"?["resolver.resolve"]:available.some(x=>x.startsWith("media."))?["media.getDetail","media.resolvePlayback"]:[];
-      if(meta.kind!=="resolver"&&!required.length&&!available.includes("live.resolve"))throw new PluginError("INTERNAL","数据源至少实现 media 或 live");
-      if(meta.kind!=="resolver"&&!available.includes("media.getDetail")&&["home.getSections","catalog.list","search.search","feed.list","library.listMedia"].some(m=>available.includes(m)))throw new PluginError("INTERNAL","返回点播条目的能力要求同时实现 media");
+      const required=meta.kind==="resolver"?["resolver.resolve"]:meta.kind==="sync"?["sync.list","sync.get","sync.put"]:available.some(x=>x.startsWith("media."))?["media.getDetail","media.resolvePlayback"]:[];
+      if(meta.kind==="source"&&!required.length&&!available.includes("live.resolve"))throw new PluginError("INTERNAL","数据源至少实现 media 或 live");
+      if(meta.kind==="source"&&!available.includes("media.getDetail")&&["home.getSections","catalog.list","search.search","feed.list","library.listMedia"].some(m=>available.includes(m)))throw new PluginError("INTERNAL","返回点播条目的能力要求同时实现 media");
       if(required.some(x=>!available.includes(x)))throw new PluginError("INTERNAL","插件缺少必需方法");
       return JSON.stringify(available);
     },
@@ -201,7 +201,7 @@
     dispose(){for(const id of [...scopes.keys()])clean(id);current=null;if(typeof plugin?.dispose==="function")plugin.dispose();},
     pack,unpack
   };
-  function configEnv(meta,media,webLogin){return {protocol:"1.0.0-dev",app:{name:"HGhub",version:"0.0.1"},plugin:{id:meta.id,version:meta.version},platform:sync("env",{}).platform,locale:"zh-CN",features:webLogin?["charset.legacy","webview"]:["charset.legacy"],media};}
+  function configEnv(meta,media,webLogin){return {protocol:"1.1.0",app:{name:"HGhub",version:"0.0.1"},plugin:{id:meta.id,version:meta.version},platform:sync("env",{}).platform,locale:"zh-CN",features:webLogin?["charset.legacy","webview"]:["charset.legacy"],media};}
   function structuredClone(v){return unpack(pack(v));}
   Object.assign(globalThis,{AbortSignal,AbortController,TextEncoder,TextDecoder,URL,URLSearchParams,setTimeout,clearTimeout,structuredClone,
     queueMicrotask:fn=>Promise.resolve().then(fn),

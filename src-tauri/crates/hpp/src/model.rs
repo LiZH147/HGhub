@@ -103,9 +103,14 @@ impl Meta {
         if m.protocol != 1 {
             return Err(PluginError::new("UNSUPPORTED", "不支持该协议主版本"));
         }
-        if !matches!(m.kind.as_str(), "source" | "resolver")
-            || m.kind == "resolver" && m.matches.is_empty()
-        {
+        let valid_kind = match m.kind.as_str() {
+            "source" => true,
+            "resolver" => !m.matches.is_empty(),
+            // A sync plugin serves records only: no content matching, never a source.
+            "sync" => m.matches.is_empty(),
+            _ => false,
+        };
+        if !valid_kind {
             return Err(PluginError::invalid("插件类型或解析器 matches 无效"));
         }
         let mut keys = std::collections::HashSet::new();
@@ -433,6 +438,27 @@ fn episode(v: Value, http: bool) -> Result<Value> {
     }
     Ok(Value::Object(o))
 }
+fn sync_record(v: Value) -> Result<Value> {
+    let mut o = object(v)?;
+    if required(&o, "key")?.len() > 256 {
+        return Err(PluginError::internal("同步键超长"));
+    }
+    if o["updatedAt"].as_u64().is_none() {
+        return Err(PluginError::internal("同步记录 updatedAt 无效"));
+    }
+    if o
+        .get("deviceId")
+        .and_then(Value::as_str)
+        .is_none_or(|id| id.is_empty() || id.len() > 64)
+    {
+        return Err(PluginError::internal("同步记录 deviceId 无效"));
+    }
+    if o.get("deleted").is_some_and(|deleted| deleted.as_bool() != Some(true)) {
+        return Err(PluginError::internal("同步记录 deleted 必须为 true"));
+    }
+    keep(&mut o, &["key", "updatedAt", "deviceId", "deleted", "value"]);
+    Ok(Value::Object(o))
+}
 fn list<F: Fn(Value) -> Result<Value>>(v: Value, max: usize, f: F) -> Result<Value> {
     let a = v
         .as_array()
@@ -677,6 +703,63 @@ pub(crate) fn validate_result_with_warnings(
                 .map(|s| json!(s.chars().take(200).collect::<String>()))
                 .ok_or_else(|| PluginError::internal("联想应为字符串"))
         }),
+        "sync.list" => {
+            let mut o = object(v)?;
+            let items = list(o.remove("items").unwrap_or_else(|| json!([])), 1000, |item| {
+                let mut item = object(item)?;
+                if required(&item, "key")?.len() > 256 {
+                    return Err(PluginError::internal("同步键超长"));
+                }
+                if item["updatedAt"].as_u64().is_none() {
+                    return Err(PluginError::internal("同步键 updatedAt 无效"));
+                }
+                keep(&mut item, &["key", "updatedAt"]);
+                Ok(Value::Object(item))
+            })?;
+            keep(&mut o, &["next", "total"]);
+            if o.get("next").is_some_and(|next| !next.is_null() && !next.is_string()) {
+                return Err(PluginError::internal("next 必须为字符串或 null"));
+            }
+            o.insert("items".into(), items);
+            Ok(Value::Object(o))
+        }
+        "sync.get" => {
+            let mut o = object(v)?;
+            let records = match o.remove("records") {
+                Some(v) => list(v, 200, sync_record)?,
+                None => json!([]),
+            };
+            let missing = match o.remove("missing") {
+                Some(v) => list(v, 200, |key| {
+                    key.as_str()
+                        .filter(|key| key.len() <= 256)
+                        .map(|key| json!(key))
+                        .ok_or_else(|| PluginError::internal("missing 必须为键数组"))
+                })?,
+                None => json!([]),
+            };
+            o.insert("records".into(), records);
+            o.insert("missing".into(), missing);
+            Ok(Value::Object(o))
+        }
+        "sync.put" => {
+            if v.is_null() {
+                return Ok(json!({}));
+            }
+            let mut o = object(v)?;
+            if let Some(ignored) = o.remove("ignored") {
+                let ignored = list(ignored, 200, |item| {
+                    let mut item = object(item)?;
+                    required(&item, "key")?;
+                    required(&item, "reason")?;
+                    keep(&mut item, &["key", "reason"]);
+                    Ok(Value::Object(item))
+                })?;
+                o.insert("ignored".into(), ignored);
+            }
+            keep(&mut o, &["ignored"]);
+            Ok(Value::Object(o))
+        }
         _ => Err(PluginError::new(
             "UNSUPPORTED",
             format!("尚未实现该返回类型校验：{method}"),

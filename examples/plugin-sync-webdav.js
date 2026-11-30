@@ -4,6 +4,8 @@ export const meta = {
   version: "1.0.0",
   protocol: 1,
   kind: "sync",
+  // 自建 NAS 常见 http 部署；能用 https 就不要用 http，凭据在 http 下是明文。
+  allowInsecureHttp: true,
   description: "把片库、播放进度、应用与插件配置同步到自己的 WebDAV 目录",
   settings: [
     { key: "endpoint", type: "text", label: "服务器地址", placeholder: "https://dav.jianguoyun.com/dav/", description: "坚果云请填 https://dav.jianguoyun.com/dav/" },

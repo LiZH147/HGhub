@@ -263,7 +263,7 @@ interface SyncRecord {
 | `.../src/manager.rs` | 能力发现与调度 `sync.list/get/put`；`kind: "sync"` 的启用检查；同步插件不进内容候选 |
 | `.../src/library.rs` | 新增"按合并结果应用"的入口：整批校验后原子写回 entries/progress/associations，禁止绕过现有校验 |
 | `.../src/store.rs` | 复用 `atomic_write`/`now`；`state.json` 同款落盘 |
-| `.../src/ipc.rs` | 内部动作 `sync.status`、`sync.run`、`sync.scope.set`、`sync.reset.remote`、`sync.overwrite.remote` |
+| `.../src/ipc.rs` | 内部动作 `sync.state`、`sync.configure`、`sync.passphrase.set`、`sync.run`、`sync.reset.remote`、`sync.overwrite.remote`、`sync.forget`（见 [sync-contract.md](sync-contract.md) §7） |
 | `src-tauri/src/lib.rs` | 若需独立命令则补 `sync_*`；否则全部走现有 `hpp_manage` |
 | `src/plugins/protocol.ts` | `kind` 联合类型加 `"sync"`；`SyncRecord`、`sync` 能力类型 |
 | `src/plugins/syncClient.ts`（新增） | 触发与去抖、调用 `sync.run`、偏好的收集与写回 |
@@ -312,7 +312,7 @@ hghub-sync/
 | 同步插件 | 单选，来自已安装的 `kind: "sync"` 插件 |
 | 连接状态 | 账号（`auth.getProfile`）、上次成功时间、最近错误（错误码 + 一句话） |
 | 立即同步 / 拉取远端 | 两个按钮，前者双向、后者只拉；进行中禁用并显示进度 |
-| 同步范围 | 分组开关：片库与进度（默认开）、应用偏好（开）、插件设置（开）、音量与静音（开） |
+| 同步范围 | 分组开关：片库与进度（默认开）、应用偏好（开）、插件设置（开）、插件安装清单（开）；音量与静音属于应用偏好白名单 |
 | 设备名 | 可编辑，用于"上次由哪台设备写入"的展示；`deviceId` 不可编辑 |
 | 同步口令 | 设置 / 更改进度口令（`password` 输入，仅本机派生保存）；未设置时同步按钮禁用并提示 |
 | 自动同步 | 关闭 / 30 分钟 / 60 分钟 / 120 分钟，默认关闭 |

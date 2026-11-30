@@ -1,5 +1,5 @@
 /** In-memory authoring fixture. It does not emulate QuickJS isolation or scheduling. */
-import type { Cookie, ErrorCode, HostApi, HostEnv, HttpRequest, HttpResponse, Json, TransferValue } from "./protocol";
+import type { CallContext, Cookie, ErrorCode, HostApi, HostEnv, HttpRequest, HttpResponse, Json, Plugin, SyncRecord, TransferValue } from "./protocol";
 
 export class MockPluginError extends Error {
   constructor(public code: ErrorCode, message = "插件出错", options: { retryAfterSec?: number; retryable?: boolean; details?: Json; cause?: unknown } = {}) {
@@ -34,7 +34,7 @@ export function createMockHost(options: MockHostOptions = {}) {
   const hg: HostApi = {
     ...(options.webview ? { webview: options.webview } : {}),
     PluginError: MockPluginError,
-    env: { protocol: "1.0.0-dev", app: { name: "HGhub mock", version: "0.0.1" }, plugin: options.plugin || { id: "fixture.mock", version: "1.0.0" }, platform: "windows", locale: "zh-CN", media: { codecs: [], formats: [] }, ...options.env, features },
+    env: { protocol: "1.1.0", app: { name: "HGhub mock", version: "0.0.1" }, plugin: options.plugin || { id: "fixture.mock", version: "1.0.0" }, platform: "windows", locale: "zh-CN", media: { codecs: [], formats: [] }, ...options.env, features },
     endpoint: { current: clone(options.endpoint || null), url(path) { if (!options.endpoint) throw new MockPluginError("UNSUPPORTED", "尚无站点线路"); const u = new URL(path, options.endpoint.url); if (!path.startsWith("/") || path.startsWith("//") || u.origin !== new URL(options.endpoint.url).origin) throw new MockPluginError("INVALID_ARGUMENT", "路径必须位于当前 origin"); return u.href; } },
     settings: { get: <T,>(key: string) => clone(options.settings?.[key]) as T | undefined, getAll: () => clone(options.settings || {}) },
     http: { async fetch<T = string>(request: HttpRequest): Promise<HttpResponse<T>> {
@@ -73,4 +73,45 @@ export function createMockHost(options: MockHostOptions = {}) {
     log: Object.fromEntries(["debug", "info", "warn", "error"].map(level => [level, (...values: unknown[]) => { logs.push({ level, values: clone(values) }); }])) as HostApi["log"],
   };
   return { hg, logs };
+}
+
+export interface MockSyncStoreOptions { records?: SyncRecord[] }
+/** In-memory remote store that drives a plugin's sync methods the way the host does:列表分页、批量上限、ignored。 */
+export function createMockSyncStore(options: MockSyncStoreOptions = {}) {
+  const records = new Map<string, SyncRecord>(), entries = options.records || [];
+  for (const record of entries) records.set(record.key, structuredClone(record));
+  const context = (): CallContext => ({ requestId: crypto.randomUUID(), deadline: null, signal: new AbortController().signal });
+  const capability = (plugin: Pick<Plugin, "sync">) => { const value = plugin.sync; if (!value) throw new MockPluginError("UNSUPPORTED", "插件缺少 sync 能力"); return value; };
+  async function list(plugin: Pick<Plugin, "sync">, prefix?: string) {
+    const sync = capability(plugin), keys: { key: string; updatedAt: number }[] = [];
+    let cursor: string | undefined;
+    for (let page = 0; page < 3; page++) {
+      const result = await sync.list({ prefix, cursor }, context());
+      keys.push(...result.items);
+      if (!result.next) break;
+      cursor = result.next;
+    }
+    return keys;
+  }
+  async function get(plugin: Pick<Plugin, "sync">, keys: string[]) {
+    if (keys.length > 200) throw new MockPluginError("INVALID_ARGUMENT", "单批 keys 不得超过 200");
+    return capability(plugin).get({ keys }, context());
+  }
+  async function put(plugin: Pick<Plugin, "sync">, batch: SyncRecord[]) {
+    if (batch.length > 200) throw new MockPluginError("INVALID_ARGUMENT", "单批 records 不得超过 200");
+    const result = await capability(plugin).put({ records: batch }, context()) || {}, ignored = new Set((result.ignored || []).map(item => item.key));
+    for (const record of batch) if (!ignored.has(record.key)) records.set(record.key, structuredClone(record));
+    return result;
+  }
+  return {
+    records: () => [...records.values()].map(record => structuredClone(record)),
+    seed(next: SyncRecord[]) { for (const record of next) records.set(record.key, structuredClone(record)); },
+    list, get, put,
+    /** Pushes records, then reads the remote listing back with those records. */
+    async sync(plugin: Pick<Plugin, "sync">, batch: SyncRecord[]) {
+      await put(plugin, batch);
+      const keys = await list(plugin);
+      return { keys, ...(await get(plugin, keys.map(item => item.key))) };
+    },
+  };
 }

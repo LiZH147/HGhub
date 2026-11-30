@@ -1,12 +1,40 @@
 //! Thin IPC adapter; protocol execution and media transport live in hghub-hpp.
 use crate::{PluginError, PluginManager, Result};
 use serde_json::{json, Value};
-use std::sync::Arc;
+use std::{collections::BTreeMap, sync::Arc};
 
 fn text<'a>(p: &'a Value, key: &str) -> Result<&'a str> {
     p[key]
         .as_str()
         .ok_or_else(|| PluginError::invalid(format!("缺少 {key}")))
+}
+// Only whitelisted application preferences cross the sync boundary.
+fn sync_prefs(p: &Value) -> BTreeMap<String, Value> {
+    p["appPrefs"]
+        .as_object()
+        .map(|prefs| {
+            prefs
+                .iter()
+                .filter(|(name, _)| crate::sync::APP_PREF_KEYS.contains(&name.as_str()))
+                .map(|(name, value)| (name.clone(), value.clone()))
+                .collect()
+        })
+        .unwrap_or_default()
+}
+fn sync_mode(p: &Value) -> Result<crate::manager::SyncMode> {
+    match p.get("mode") {
+        None | Some(Value::Null) => Ok(crate::manager::SyncMode::Full),
+        Some(Value::String(mode)) if mode == "full" => Ok(crate::manager::SyncMode::Full),
+        Some(Value::String(mode)) if mode == "pull" => Ok(crate::manager::SyncMode::Pull),
+        Some(_) => Err(PluginError::invalid("mode 必须为 full 或 pull")),
+    }
+}
+fn sync_request(p: &Value) -> Result<String> {
+    let request = text(p, "requestId")?;
+    if request.len() > 100 {
+        return Err(PluginError::invalid("requestId 无效"));
+    }
+    Ok(request.to_string())
 }
 fn stream_index(p: &Value, key: &str) -> Result<usize> {
     match p.get(key) {
@@ -135,6 +163,26 @@ pub async fn dispatch(
                 )
                 .await?
         ),
+        "sync.state" => manager.sync_state().await,
+        "sync.configure" => json!(
+            manager
+                .sync_configure(
+                    serde_json::from_value(p.clone())
+                        .map_err(|_| PluginError::invalid("同步配置格式无效"))?
+                )
+                .await?
+        ),
+        "sync.passphrase.set" => json!(
+            manager
+                .sync_passphrase(text(p, "passphrase")?)
+                .await?
+        ),
+        "sync.run" => manager
+            .sync_run(sync_request(p)?, sync_prefs(p), sync_mode(p)?)
+            .await,
+        "sync.reset.remote" => manager.sync_reset_remote(sync_request(p)?).await,
+        "sync.overwrite.remote" => manager.sync_overwrite_remote(sync_request(p)?).await,
+        "sync.forget" => json!(manager.sync_forget().await?),
         "restore" => json!(manager.restore_previous(text(p, "id")?).await?),
         "import" => json!(
             manager

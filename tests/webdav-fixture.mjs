@@ -22,7 +22,7 @@ const localPath = p => {
 
 const esc = s => s.replace(/[&<>]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;' }[c]));
 const entryXml = (href, isDir, mtime) =>
-  '<?xml version="1.0" encoding="utf-8"?><d:response><d:href>' + esc(href) + '</d:href>' +
+  '<d:response><d:href>' + esc(href) + '</d:href>' +
   '<d:getlastmodified>' + new Date(mtime).toUTCString() + '</d:getlastmodified>' +
   (isDir ? '<d:resourcetype><d:collection/></d:resourcetype>' : '<d:resourcetype/>') + '</d:response>';
 

@@ -8,7 +8,8 @@ import type { UserProfile } from "./protocol";
 import CloudLibrary from "./CloudLibrary";
 import { isMobile } from "../environment";
 import { pendingUpdates } from "./updateClient";
-import { ICpu, IChevR, ISettings, IStar, IHist, IUser } from "../icons";
+import { ICpu, IChevR, IRefresh, ISettings, IStar, IHist, IUser } from "../icons";
+import { loadSyncState, noteLibraryWrite, requestSyncFocus, subscribeSync, syncSnapshot, syncStatusLine } from "./syncClient";
 
 export default function LibraryPage({ open, manage, settings }: { open: OpenMedia; manage: (id?: string) => void; settings: () => void }) {
   const host = useHost(), request = usePluginRequests(), [kind, setKind] = useState<"favorite" | "cloud" | "history">("favorite");
@@ -28,6 +29,7 @@ export default function LibraryPage({ open, manage, settings }: { open: OpenMedi
     try {
       if (all) await pluginCommand("library.history.clear");
       else await pluginCommand("library.history.remove", { items: selectedEntries.map(({pluginId,mediaId}) => ({pluginId,mediaId})) });
+      noteLibraryWrite();
       await host.refreshLibrary(); setSelected([]); setSelecting(false);
     } catch (e) { setError(pluginError(e)); } finally { setBusy(false); }
   };
@@ -47,6 +49,7 @@ export default function LibraryPage({ open, manage, settings }: { open: OpenMedi
           } catch (e) { setError(`${source.meta.name}：${pluginError(e)}`); }
         }
       }
+      noteLibraryWrite();
       await host.refreshLibrary(); setNotice(`已检查追更，${count} 部作品有变化`);
     } finally { setBusy(false); }
   };
@@ -54,6 +57,7 @@ export default function LibraryPage({ open, manage, settings }: { open: OpenMedi
   const tabs = <nav className="hpp-library-tabs" aria-label="片库分栏">{([["favorite","收藏",IStar],["cloud","来自片源",IUser],["history","历史",IHist]] as const).map(([id,label,Icon])=><button key={id} aria-pressed={kind===id} onClick={()=>setKind(id)}><Icon size={15}/>{label}{!isMobile&&id!=="cloud"&&" ("+host.library.filter(e=>id==="history"?e.lastProgress:e.favorite).length+")"}</button>)}</nav>;
   const pluginEntry = <button className="library-plugin-entry" onClick={()=>manage()}><span className="library-plugin-icon"><ICpu size={20}/></span><span><strong>{isMobile?"插件中心":"管理片源插件"}</strong>{isMobile&&<small>{host.sources.length} 个来源已启用 · 导入、账号与线路</small>}</span>{pendingUpdates(host.updates).length>0&&<span className="library-update-badge">{pendingUpdates(host.updates).length} 个更新</span>}<IChevR size={16}/></button>;
   return <div className={"hpp-page hpp-library-page refined-page"+(isMobile?" refined-mobile":"")}><header className="hpp-header"><div><h1>{isMobile?"我的":"我的片库"}</h1>{!isMobile&&<p className="library-subtitle">本地收藏、跨片源续播进度与追更动态仅保存在本机</p>}</div>{!isMobile&&pluginEntry}<button aria-label="设置" onClick={settings} className="library-settings"><ISettings size={21}/></button></header>{isMobile&&tabs}<div className="hpp-scroll"><div className="hpp-content">
+    <SyncStatusRow onOpen={()=>{requestSyncFocus();settings();}}/>
     {isMobile&&pluginEntry}<div className="library-control-bar">{!isMobile&&tabs}
 <input className="library-filter" aria-label="筛选片库作品" placeholder="筛选片库作品…" value={filter} onChange={e=>setFilter(e.target.value)} hidden={kind==="cloud"}/><span className="library-count" hidden={kind==="cloud"}>{visible.length} {kind==="history"?"条记录":"部作品"}{isMobile?" · 仅保存在本机":""}</span>      <div className="hpp-library-toolbar" hidden={kind==="cloud"}>{kind==="favorite"?<><button aria-pressed={trackingOnly} onClick={()=>setTrackingOnly(v=>!v)}>只看追更</button>{(!isMobile||trackingOnly)&&<button disabled={busy} onClick={()=>void checkUpdates()}>{busy?"检查中…":"检查追更"}</button>}</>:<>{selecting?<><button disabled={busy} onClick={()=>setSelected(visible.slice(0,500).map(e=>libraryKey(e.pluginId,e.mediaId)))}>{visible.length>500?"选择前 500 条":"全选当前列表"}</button><button disabled={busy||!selectedEntries.length} onClick={()=>void removeHistory(false)}>删除所选 ({selectedEntries.length})</button><button disabled={busy} onClick={()=>{setSelecting(false);setSelected([]);}}>取消选择</button></>:<><button disabled={busy||!visible.length} onClick={()=>setSelecting(true)}>选择历史</button><button disabled={busy||!visible.length} onClick={()=>void removeHistory(true)}>清空观看历史</button></>}</>}</div></div>    <Notice error={error || host.error}/>{notice && <p role="status">{notice}</p>}
     {kind === "cloud" ? <><p className="hpp-library-caption">登录各片源，查看它们的收藏与观看记录。</p>{accounts.map(p=><Account key={p.meta.id+p.revision} plugin={p} open={open} manage={()=>manage(p.meta.id)}/>)}{!accounts.length&&<div className="hpp-empty"><IUser size={36}/><h2>还没有可用的片源账号</h2><p>添加支持账号或云端片库的数据源后，即可在这里查看。</p><button onClick={()=>manage()}>前往插件中心</button></div>}</> : <>
@@ -97,4 +101,20 @@ function Account({ plugin: p, open, manage }: { plugin: InstalledPlugin; open: O
   return <section className="hpp-account"><div className="hpp-section-title"><h3>{p.meta.name}</h3><button onClick={manage}>账号与操作</button></div><Notice error={error}/>{profile ? <div className="hpp-profile">{avatar[0] && <img src={avatar[0]} alt=""/>}<strong>{profile.name}</strong><p>{profile.description}</p></div> : p.methods.includes("auth.getProfile") && <p className="hpp-muted">未登录此插件</p>}
     {p.methods.includes("library.listMedia") && (!p.methods.includes("auth.getProfile") || profile) && <CloudLibrary plugin={p} open={open}/>}
   </section>;
+}
+/** One line of sync state; opens the sync group in settings. Hidden when the host has no sync service. */
+function SyncStatusRow({ onOpen }: { onOpen: () => void }) {
+  const [snapshot, setSnapshot] = useState(syncSnapshot()), [available, setAvailable] = useState(true);
+  useEffect(() => {
+    const off = subscribeSync(() => setSnapshot(syncSnapshot()));
+    void loadSyncState().catch(() => setAvailable(false));
+    return off;
+  }, []);
+  if (!available) return null;
+  const status = syncStatusLine(snapshot);
+  return <div className="pb-2"><button className="flex w-full items-center gap-2.5 rounded-(--r-md) bg-s2 px-3 py-2 text-left pressable" aria-label={`多端同步 · ${status.text}`} onClick={onOpen}>
+    <span className="shrink-0 w-7 h-7 rounded-full bg-s3 flex items-center justify-center text-primary"><IRefresh size={15}/></span>
+    <span className="flex-1 min-w-0"><span className="block text-[12.5px] text-on">多端同步</span><span className={"block text-[10.5px] "+(status.tone==="error"?"text-danger":"text-mut")}>{status.text}</span></span>
+    <IChevR size={15}/>
+  </button></div>;
 }

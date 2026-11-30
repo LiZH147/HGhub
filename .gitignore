@@ -11,6 +11,13 @@ src-tauri/target/
 src-tauri/crates/*/target/
 .cargo-home/
 .tmp/
+.tmp-test/
+.webdav-fixture/
+.wv2test/
+.device-a/
+dist-sync-v1/
+dist-sync-v1.zip
+dist-docs/
 src-tauri/gen/
 *.local
 

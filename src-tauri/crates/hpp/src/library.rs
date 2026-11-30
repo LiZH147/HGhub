@@ -14,15 +14,57 @@ use std::{
 
 #[derive(Clone, Serialize, Deserialize, Default)]
 #[serde(rename_all = "camelCase")]
-struct Data {
-    entries: BTreeMap<String, Value>,
-    progress: BTreeMap<String, Value>,
+pub struct Data {
+    pub entries: BTreeMap<String, Value>,
+    pub progress: BTreeMap<String, Value>,
     #[serde(default)]
-    associations: BTreeMap<String, BTreeSet<String>>,
+    pub associations: BTreeMap<String, BTreeSet<String>>,
+}
+impl Data {
+    // Validate the whole batch before it replaces the on-disk library.
+    pub fn validate(&self) -> Result<()> {
+        for (key, entry) in &self.entries {
+            let parts = serde_json::from_str::<[String; 2]>(key)
+                .map_err(|_| PluginError::internal("片库键无效"))?;
+            ident(entry, "pluginId")?;
+            ident(entry, "mediaId")?;
+            if entry["pluginId"] != json!(parts[0]) || entry["mediaId"] != json!(parts[1]) {
+                return Err(PluginError::internal("片库条目与键不一致"));
+            }
+            model::media_item(entry.get("item").cloned().unwrap_or(Value::Null), true)
+                .map_err(|_| PluginError::internal("片库条目内容无效"))?;
+        }
+        for (key, progress) in &self.progress {
+            serde_json::from_str::<[Value; 4]>(key)
+                .map_err(|_| PluginError::internal("片库进度键无效"))?;
+            ident(progress, "pluginId")?;
+            ident(progress, "mediaId")?;
+            ident(progress, "episodeId")?;
+            if !progress["positionSec"]
+                .as_f64()
+                .is_some_and(|value| value.is_finite() && value >= 0.0)
+            {
+                return Err(PluginError::internal("片库进度位置无效"));
+            }
+            if progress["at"].as_u64().is_none() {
+                return Err(PluginError::internal("片库进度时间无效"));
+            }
+        }
+        for (key, group) in &self.associations {
+            serde_json::from_str::<[String; 2]>(key)
+                .map_err(|_| PluginError::internal("片库关联键无效"))?;
+            for member in group {
+                serde_json::from_str::<[String; 2]>(member)
+                    .map_err(|_| PluginError::internal("片库关联成员无效"))?;
+            }
+        }
+        Ok(())
+    }
 }
 pub struct Library {
     path: PathBuf,
     data: Mutex<Data>,
+    sync: Option<std::sync::Arc<crate::sync::Sync>>,
 }
 fn key(parts: &[&str]) -> String {
     serde_json::to_string(parts).unwrap()
@@ -40,7 +82,7 @@ fn flag(v: &Value, k: &str) -> Result<Option<bool>> {
         })
         .transpose()
 }
-fn progress_key(p: &Value) -> Result<String> {
+pub(crate) fn progress_key(p: &Value) -> Result<String> {
     let playlist = if p.get("playlistId").is_some() {
         Some(ident(p, "playlistId")?)
     } else {
@@ -65,7 +107,33 @@ impl Library {
         Ok(Self {
             path,
             data: Mutex::new(data),
+            sync: None,
         })
+    }
+    // Local deletions become tombstones so other devices remove the same records.
+    pub fn with_sync(mut self, sync: std::sync::Arc<crate::sync::Sync>) -> Self {
+        self.sync = Some(sync);
+        self
+    }
+    pub fn snapshot(&self) -> Result<Data> {
+        self.data
+            .lock()
+            .map(|data| data.clone())
+            .map_err(|_| PluginError::internal("片库锁不可用"))
+    }
+    // Replace the whole library after validating the merged batch.
+    pub fn replace(&self, data: Data) -> Result<()> {
+        data.validate()?;
+        let mut lock = self
+            .data
+            .lock()
+            .map_err(|_| PluginError::internal("片库锁不可用"))?;
+        atomic_write(
+            &self.path,
+            &serde_json::to_vec(&data).map_err(|_| PluginError::internal("无法保存片库"))?,
+        )?;
+        *lock = data;
+        Ok(())
     }
     pub fn operation(&self, action: &str, p: &Value) -> Result<Value> {
         let mut lock = self
@@ -73,6 +141,7 @@ impl Library {
             .lock()
             .map_err(|_| PluginError::internal("片库锁不可用"))?;
         let mut data = lock.clone();
+        let mut tombstones: Vec<String> = Vec::new();
         let out = match action {
             "list" => json!(data.entries.values().collect::<Vec<_>>()),
             "get" => data
@@ -187,6 +256,11 @@ impl Library {
                 .cloned()
                 .unwrap_or(Value::Null),
             "history.clear" => {
+                tombstones = data
+                    .progress
+                    .values()
+                    .filter_map(crate::sync::progress_record_key)
+                    .collect();
                 data.progress.clear();
                 for e in data.entries.values_mut() {
                     e.as_object_mut().unwrap().remove("lastProgress");
@@ -202,6 +276,17 @@ impl Library {
                 let selected = items.iter().map(|item| {
                     Ok(key(&[ident(item, "pluginId")?, ident(item, "mediaId")?]))
                 }).collect::<Result<BTreeSet<_>>>()?;
+                tombstones = data
+                    .progress
+                    .values()
+                    .filter(|progress| {
+                        selected.contains(&key(&[
+                            progress["pluginId"].as_str().unwrap(),
+                            progress["mediaId"].as_str().unwrap(),
+                        ]))
+                    })
+                    .filter_map(crate::sync::progress_record_key)
+                    .collect();
                 data.progress.retain(|_, progress| {
                     !selected.contains(&key(&[progress["pluginId"].as_str().unwrap(), progress["mediaId"].as_str().unwrap()]))
                 });
@@ -217,6 +302,9 @@ impl Library {
         if !matches!(action, "list" | "get" | "progress.get" | "sources.get") {
             atomic_write(&self.path, &serde_json::to_vec(&data).unwrap())?;
             *lock = data;
+            if let Some(sync) = &self.sync {
+                sync.record_tombstones(tombstones)?;
+            }
         }
         Ok(out)
     }

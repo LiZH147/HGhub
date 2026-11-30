@@ -20,10 +20,10 @@ const newer = (next: string, current?: string) => {
   return false;
 };
 
-export default function PluginDistribution({ plugins, reload }: { plugins: InstalledPlugin[]; reload: () => Promise<void> }) {
+export default function PluginDistribution({ plugins, reload, initialLocation }: { plugins: InstalledPlugin[]; reload: () => Promise<void>; initialLocation?: string }) {
   const request = usePluginRequests();
   const host = useHost();
-  const [location, setLocation] = useState(""), [code, setCode] = useState("");
+  const [location, setLocation] = useState(initialLocation || ""), [code, setCode] = useState("");
   const [preview, setPreview] = useState<Preview | null>(null), [selected, setSelected] = useState<string[]>([]);
   const [busy, setBusy] = useState(false), [error, setError] = useState("");
   const [downgrade, setDowngrade] = useState(false), [installOnly, setInstallOnly] = useState(false);
