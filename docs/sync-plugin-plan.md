@@ -389,4 +389,6 @@ v1 交付：协议与类型、宿主同步服务、WebDAV 参考插件、设置�
 4. `examples/plugin-sync-s3.js`（S3 兼容对象存储，SigV4 已用 AWS 官方示例向量校验）；
 5. `pluginSettings` 冲突的人工选择（两端 5 分钟内都改且值不同时列出）。
 
+**内置化已落地并验证（2026-12-01）**：新增 `sync_transport.rs` 与 `sync.transport.get/set/test`，设置页可直接填 WebDAV 地址；关闭同步插件、`pluginId` 置空的条件下仍完成同步（坚果云，pushed 28）。
+
 **仍未做**：跨版本记录迁移（密文里保留 `v` 字段）、S3/对象存储的内置化、同步日志导出、大库首轮的分片预取、五端（尤其 Android/macOS/Linux/iOS）同步验收。
