@@ -15,6 +15,7 @@ pub mod network_policy;
 mod resolver_preferences;
 mod runtime;
 mod store;
+mod sync_transport;
 pub mod sync;
 pub mod web_login;
 pub mod wire;

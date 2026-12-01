@@ -71,13 +71,21 @@ export type InteractTarget = Exclude<CommentTarget, { kind: "replies" }>;
 export interface Channel { id: string; name: string; logo?: ImageRef; number?: number; groupId?: string; now?: string }
 export interface Programme { title: string; startAt: number; endAt: number; description?: string }
 export interface TransformParams { kind: "image" | "playlist" | "segment" | "key"; name: string; state?: Json; url: string; contentType?: string; data: Uint8Array }
-export interface SyncScope { library: boolean; prefs: boolean; pluginSettings: boolean; installed: boolean }
+/** Six per-record-type switches; the old coarse `library` expands to the first three. */
+export interface SyncScope { libraryEntry: boolean; progress: boolean; assoc: boolean; prefs: boolean; pluginSettings: boolean; installed: boolean }
+export type SyncTransportKind = "builtin-webdav" | "plugin";
+/** Where records live. Credentials stay local; the password is never returned. */
+export interface SyncTransport { kind: SyncTransportKind; endpoint?: string; root?: string; user?: string; hasPassword: boolean; pluginId?: string }
+export interface SyncConflict { key: string; local: Json; remote: Json; at: number }
 export interface SyncRecord { key: string; updatedAt: number; deviceId: string; deleted?: true; value?: Json }
 export interface SyncRunResult {
   ok: boolean; pushed: number; pulled: number; removed: number; ignored: number; at: number;
   error: { code: string; message: string } | null;
   /** Present only when the host wrote preferences back and they actually changed. */
   applied?: { appPrefs?: Record<string, Json> };
+  /** Set when one direction hit the per-run record limit. */
+  remaining?: number; complete?: boolean;
+  conflicts?: SyncConflict[];
 }
 export interface SyncPendingPlugin { id: string; name: string; version: string; source?: string; updateUrl?: string }
 /** One finished run, newest first; the host keeps at most 20. */
@@ -88,7 +96,7 @@ export interface SyncHistoryEntry {
 export interface SyncState {
   deviceId: string; deviceLabel: string; enabled: boolean; pluginId: string | null; scope: SyncScope;
   autoIntervalMin: number; lastSyncAt: number | null; lastResult: SyncRunResult | null;
-  passphraseSet: boolean; pending: SyncPendingPlugin[]; history: SyncHistoryEntry[];
+  passphraseSet: boolean; pending: SyncPendingPlugin[]; history: SyncHistoryEntry[]; transport: SyncTransport;
 }
 export interface Plugin {
   media?: { getDetail: Method<{ id: string }, MediaDetail>; resolvePlayback: Method<PlaybackParams, PlaybackInfo>; listEpisodes?: Method<PageParams & { mediaId: string; playlistId: string }, Page<Episode>>; matchUrl?: Method<{ url: string }, { mediaId: string; episodeId?: string } | null> };

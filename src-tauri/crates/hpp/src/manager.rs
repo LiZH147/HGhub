@@ -80,6 +80,9 @@ pub struct PluginManager {
     pub sessions: crate::media::MediaSessions,
     pub library: crate::library::Library,
     pub sync: Arc<crate::sync::Sync>,
+    sync_transport_path: PathBuf,
+    sync_transport: Arc<Mutex<crate::sync_transport::Transport>>,
+    builtin_network: Arc<Network>,
 }
 
 /// Sync run shape: Pull only merges, Overwrite stamps and pushes, Reset tombstones everything.
@@ -181,6 +184,19 @@ impl PluginManager {
         let resolver_preferences = crate::resolver_preferences::ResolverPreferences::open(
             root.join("resolver-preferences.json"),
         )?;
+        // Built-in sync transport: one host-owned network handle, same policy as plugins.
+        let transport_path = root.join("sync").join("transport.json");
+        std::fs::create_dir_all(root.join("sync"))?;
+        let sync_transport = crate::sync_transport::Transport::load(&transport_path);
+        let builtin_meta = Meta::parse(json!({
+            "id": "builtin-sync", "name": "内置同步", "version": "1.0.0", "protocol": 1, "kind": "sync"
+        }))?;
+        let builtin_network = Arc::new(Network::new(
+            builtin_meta,
+            root.join("builtin-sync"),
+            strict,
+            cooldown.clone(),
+        )?);
         Ok(Self {
             media_capabilities: Default::default(),
             root,
@@ -197,6 +213,9 @@ impl PluginManager {
             sessions: Default::default(),
             library,
             sync,
+            sync_transport_path: transport_path,
+            sync_transport: Arc::new(Mutex::new(sync_transport)),
+            builtin_network,
         })
     }
     pub fn with_web_login(mut self, provider: Arc<dyn crate::web_login::WebLoginProvider>) -> Self {
@@ -934,9 +953,16 @@ impl PluginManager {
             "passphraseSet": self.sync.secret().is_some(),
             "pending": state.pending,
             "history": state.history,
+            "transport": self.sync_transport.lock().ok().map(|transport| transport.public()).unwrap_or(Value::Null),
         })
     }
     async fn sync_methods(&self, id: &str) -> Result<Vec<String>> {
+        if self.transport().builtin() {
+            return Ok(["sync.list", "sync.get", "sync.put", "sync.begin", "sync.end"]
+                .iter()
+                .map(|method| method.to_string())
+                .collect());
+        }
         let plugin = self.get(id).await?;
         let mut plugin = plugin.lock().await;
         let full = plugin.worker.is_none();
@@ -1047,6 +1073,50 @@ impl PluginManager {
         }
         result
     }
+    pub(crate) fn transport(&self) -> crate::sync_transport::Transport {
+        self.sync_transport.lock().map(|transport| transport.clone()).unwrap_or_default()
+    }
+    pub fn sync_transport_state(&self) -> Value {
+        self.transport().public()
+    }
+    /// Partial update: absent fields stay, empty password keeps the stored one.
+    pub fn sync_transport_set(&self, patch: &Value) -> Result<Value> {
+        let mut transport = self.transport();
+        if let Some(kind) = patch["kind"].as_str() {
+            if !matches!(kind, "builtin-webdav" | "plugin") {
+                return Err(PluginError::invalid("未知的存储位置"));
+            }
+            transport.kind = kind.into();
+        }
+        for (field, target) in [
+            ("endpoint", &mut transport.endpoint),
+            ("root", &mut transport.root),
+            ("user", &mut transport.user),
+            ("password", &mut transport.password),
+        ] {
+            if let Some(value) = patch[field].as_str() {
+                if field == "password" && value.is_empty() {
+                    continue;
+                }
+                *target = value.to_string();
+            }
+        }
+        transport.validate()?;
+        transport.save(&self.sync_transport_path)?;
+        if let Ok(mut current) = self.sync_transport.lock() {
+            *current = transport.clone();
+        }
+        Ok(transport.public())
+    }
+    pub async fn sync_transport_test(&self) -> Result<Value> {
+        let transport = self.transport();
+        if !transport.builtin() {
+            return Err(PluginError::invalid("当前存储位置不是内置 WebDAV"));
+        }
+        transport.validate()?;
+        let dav = crate::sync_transport::WebDav::new(self.builtin_network.clone(), transport);
+        Ok(dav.test(&tokio_util::sync::CancellationToken::new()).await)
+    }
     async fn sync_call(
         &self,
         id: &str,
@@ -1054,8 +1124,41 @@ impl PluginManager {
         params: Value,
         request_id: &str,
     ) -> Result<Value> {
+        let transport = self.transport();
+        if transport.builtin() {
+            return self.sync_builtin(transport, method, &params).await;
+        }
         self.call(id, method, params, format!("{request_id}:{method}"))
             .await
+    }
+    async fn sync_builtin(
+        &self,
+        transport: crate::sync_transport::Transport,
+        method: &str,
+        params: &Value,
+    ) -> Result<Value> {
+        let dav = crate::sync_transport::WebDav::new(self.builtin_network.clone(), transport);
+        let cancel = tokio_util::sync::CancellationToken::new();
+        match method {
+            "sync.list" => dav.list(&cancel).await,
+            "sync.get" => {
+                let keys = params["keys"]
+                    .as_array()
+                    .map(|items| items.iter().filter_map(Value::as_str).map(String::from).collect::<Vec<_>>())
+                    .unwrap_or_default();
+                dav.get(&keys, &cancel).await
+            }
+            "sync.put" => {
+                let records = params["records"].as_array().cloned().unwrap_or_default();
+                dav.put(&records, &cancel).await
+            }
+            "sync.begin" => dav
+                .begin(params["deviceId"].as_str().unwrap_or_default(), &cancel)
+                .await
+                .map(|_| json!({})),
+            "sync.end" => dav.end(&cancel).await.map(|_| json!({})),
+            other => Err(PluginError::new("UNSUPPORTED", format!("未知同步方法：{other}"))),
+        }
     }
     async fn sync_remote_encryption(
         &self,
@@ -1088,10 +1191,15 @@ impl PluginManager {
         if !state.enabled {
             return Err(PluginError::new("UNSUPPORTED", "同步未启用"));
         }
-        let plugin = state
-            .plugin_id
-            .clone()
-            .ok_or_else(|| PluginError::new("UNSUPPORTED", "未选择同步插件"))?;
+        let builtin = self.transport().builtin();
+        let plugin = if builtin {
+            String::new()
+        } else {
+            state
+                .plugin_id
+                .clone()
+                .ok_or_else(|| PluginError::new("UNSUPPORTED", "未选择同步插件"))?
+        };
         if self.sync.secret().is_none() {
             return Err(PluginError::new("AUTH_REQUIRED", "请先设置同步口令"));
         }

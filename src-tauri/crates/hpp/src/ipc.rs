@@ -183,6 +183,9 @@ pub async fn dispatch(
         "sync.reset.remote" => manager.sync_reset_remote(sync_request(p)?).await,
         "sync.overwrite.remote" => manager.sync_overwrite_remote(sync_request(p)?).await,
         "sync.forget" => json!(manager.sync_forget().await?),
+        "sync.transport.get" => manager.sync_transport_state(),
+        "sync.transport.set" => manager.sync_transport_set(p)?,
+        "sync.transport.test" => manager.sync_transport_test().await?,
         "restore" => json!(manager.restore_previous(text(p, "id")?).await?),
         "import" => json!(
             manager

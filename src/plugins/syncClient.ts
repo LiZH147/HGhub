@@ -1,5 +1,5 @@
 import { pluginCommand, pluginError } from "./client";
-import type { SyncRunResult, SyncScope, SyncState } from "./protocol";
+import type { SyncRunResult, SyncScope, SyncState, SyncTransport, SyncTransportKind } from "./protocol";
 import { applyAppPrefs, collectAppPrefs } from "./syncScope";
 
 /** Trigger timings fixed by docs/sync-contract.md §9. Timers only exist while the application runs. */
@@ -7,6 +7,9 @@ const STARTUP_DELAY = 5_000, LIBRARY_DEBOUNCE = 20_000, PLAYBACK_DELAY = 30_000,
 
 type SyncMode = "full" | "pull";
 export interface SyncConfigureChanges { enabled?: boolean; pluginId?: string | null; deviceLabel?: string; scope?: SyncScope; autoIntervalMin?: number }
+/** Draft for one save or test call; omitted fields keep their stored value, an empty password keeps the saved one. */
+export interface SyncTransportDraft { kind?: SyncTransportKind; endpoint?: string; root?: string; user?: string; password?: string; clearPassword?: boolean }
+export interface SyncTransportTest { ok: boolean; status: number | null; message: string }
 export interface SyncSnapshot { state: SyncState | null; running: boolean }
 export interface SyncStatusLine { text: string; tone: "idle" | "busy" | "error" }
 
@@ -46,14 +49,27 @@ export function syncStatusLine(snapshot: SyncSnapshot): SyncStatusLine {
   if (snapshot.running) return { text: "正在同步…", tone: "busy" };
   const result = snapshot.state?.lastResult;
   if (result && !result.ok) return { text: result.error ? `${syncFailureText(result.error.code, result.error.message)}（${result.error.code}）` : "同步失败", tone: "error" };
-  if (snapshot.state?.lastSyncAt) return { text: `已同步 · ${formatSyncTime(snapshot.state.lastSyncAt)}`, tone: "idle" };
+  if (snapshot.state?.lastSyncAt) {
+    const remaining = syncRemaining(snapshot.state);
+    const text = `已同步 · ${formatSyncTime(snapshot.state.lastSyncAt)}`;
+    return { text: remaining > 0 ? `${text} · 还有 ${remaining} 条，继续同步` : text, tone: "idle" };
+  }
   return { text: snapshot.state?.enabled ? "尚未同步" : "未启用", tone: "idle" };
 }
 
 function applyState(next: SyncState) { state = next; scheduleInterval(); publish(); return next; }
 export function loadSyncState() { return pluginCommand<SyncState>("sync.state").then(applyState); }
 export function configureSync(changes: SyncConfigureChanges) { return pluginCommand<SyncState>("sync.configure", { ...changes }).then(applyState); }
-export function setSyncPassphrase(passphrase: string) { return pluginCommand<SyncState>("sync.passphrase.set", { passphrase }).then(applyState); }
+export function setSyncPassphrase(passphrase: string, current?: string) { return pluginCommand<SyncState>("sync.passphrase.set", current ? { passphrase, current } : { passphrase }).then(applyState); }
+export function loadTransport() { return pluginCommand<SyncTransport>("sync.transport.get"); }
+export function saveTransport(draft: SyncTransportDraft) { return pluginCommand<SyncTransport>("sync.transport.set", { ...draft }); }
+/** Tests the stored configuration; callers save first so the test always covers what the user sees. */
+export function testTransport(draft: SyncTransportDraft) { return pluginCommand<SyncTransportTest>("sync.transport.test", { ...draft }); }
+/** Records left over the per-run limit; 0 when the last run finished. */
+export function syncRemaining(state: SyncState | null): number {
+  const result = state?.lastResult;
+  return result?.ok && result.complete === false ? result.remaining ?? 0 : 0;
+}
 
 /** One run: sends the whitelisted preferences, writes back only what the host changed, then reloads the state. */
 async function perform(action: "sync.run" | "sync.overwrite.remote" | "sync.reset.remote", mode?: SyncMode): Promise<SyncRunResult> {
