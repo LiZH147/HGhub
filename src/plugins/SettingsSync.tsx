@@ -4,7 +4,7 @@ import { IChevR, IDownload, ILink, ILockF, IPhone, IRefresh, ITrash } from "../i
 import { Toggle } from "../components/ui";
 import { Notice } from "./BrowsePages";
 import { useHost } from "./HostContext";
-import type { Json, SyncHistoryEntry, SyncScope, SyncTransport, SyncTransportKind } from "./protocol";
+import type { Json, SyncHistoryEntry, SyncScope, SyncTransport } from "./protocol";
 import {
   configureSync, consumeSyncFocus, formatSyncTime, loadSyncState, loadTransport, overwriteRemote, resetRemote,
   resolveConflict, runSync, saveTransport, setSyncPassphrase, subscribeSync, syncErrorMessage, syncFailureText,
@@ -21,17 +21,16 @@ const SCOPES: { key: keyof SyncScope; title: string; description: string }[] = [
   { key: "installed", title: "插件安装清单", description: "远端有而本机没有的插件列在待补齐" },
 ];
 const INTERVALS: [number, string][] = [[0, "关闭"], [30, "30 分钟"], [60, "60 分钟"], [120, "120 分钟"]];
-const TRANSPORTS: [SyncTransportKind, string][] = [["builtin-webdav", "内置 WebDAV"], ["plugin", "插件"]];
 /** One-line rendering of a persisted setting value; long objects are truncated by CSS and shown in the title. */
 const showValue = (value: Json) => value === null ? "空" : typeof value === "boolean" ? (value ? "开" : "关") : typeof value === "string" ? value || "空" : JSON.stringify(value);
 
-export default function SettingsSync({ manage, manageImport }: { manage: () => void; manageImport: (location?: string) => void }) {
+export default function SettingsSync({ manageImport }: { manageImport: (location?: string) => void }) {
   const host = useHost(), group = useRef<HTMLDivElement>(null);
   const [snapshot, setSnapshot] = useState(syncSnapshot());
   const [stored, setStored] = useState<SyncTransport | null>(null);
   const [draft, setDraft] = useState({ endpoint: "", root: "", user: "", password: "" });
   const [busy, setBusy] = useState(""), [error, setError] = useState(""), [notice, setNotice] = useState("");
-  const [passphrase, setPassphrase] = useState(""), [current, setCurrent] = useState(""), [label, setLabel] = useState("");
+  const [passphrase, setPassphrase] = useState(""), [confirm, setConfirm] = useState(""), [current, setCurrent] = useState(""), [label, setLabel] = useState("");
   const adopt = (next: SyncTransport) => { setStored(next); setDraft({ endpoint: next.endpoint || "", root: next.root || "", user: next.user || "", password: "" }); };
   useEffect(() => {
     const off = subscribeSync(() => setSnapshot(syncSnapshot()));
@@ -40,45 +39,35 @@ export default function SettingsSync({ manage, manageImport }: { manage: () => v
     return off;
   }, []);
   useEffect(() => { if (consumeSyncFocus()) requestAnimationFrame(() => group.current?.scrollIntoView({ block: "start" })); }, []);
-  const state = snapshot.state, plugins = host.plugins.filter(plugin => plugin.meta.kind === "sync");
-  const transport = stored ?? state?.transport ?? null, builtin = (transport?.kind ?? "builtin-webdav") !== "plugin";
+  const state = snapshot.state;
+  const transport = stored ?? state?.transport ?? null;
   useEffect(() => { setLabel(state?.deviceLabel || ""); }, [state?.deviceLabel]);
   const task = async (name: string, work: () => Promise<unknown>) => {
     setBusy(name); setError(""); setNotice("");
     try { await work(); } catch (e) { setError(syncErrorMessage(e)); } finally { setBusy(""); }
   };
   const configure = (changes: SyncConfigureChanges) => task("配置", () => configureSync({ ...changes }));
-  const selected = plugins.find(plugin => plugin.meta.id === state?.pluginId)?.meta.id ?? plugins[0]?.meta.id ?? "";
   const loaded = !!state, remaining = syncRemaining(state);
-  const ready = !!state?.enabled && !!state?.passphraseSet && (builtin || !!state?.pluginId);
-  const hint = !state ? "" : !state.passphraseSet ? "先设置同步口令" : builtin && !transport?.endpoint ? "先填写 WebDAV 地址" : !builtin && !state.pluginId ? "先选择同步插件" : !state.enabled ? "启用同步后可手动触发" : "";
+  const ready = !!state?.enabled && !!state?.passphraseSet && !!transport?.endpoint;
+  const hint = !state ? "" : !state.passphraseSet ? "先设置同步口令" : !transport?.endpoint ? "先填写 WebDAV 地址" : !state.enabled ? "启用同步后可手动触发" : "";
   const status = syncStatusLine(snapshot), history = state?.history ?? [], conflicts = state?.conflicts ?? [];
   const counts = (entry: SyncHistoryEntry) => [`推送 ${entry.pushed}`, `拉取 ${entry.pulled}`, ...(entry.removed ? [`删除 ${entry.removed}`] : []), ...(entry.ignored ? [`忽略 ${entry.ignored}`] : []), ...(entry.complete === false ? [`还有 ${entry.remaining ?? 0} 条未完成`] : [])].join(" · ");
-  const connection = (): SyncTransportDraft => ({ kind: transport?.kind ?? "builtin-webdav", endpoint: draft.endpoint.trim(), root: draft.root.trim(), user: draft.user.trim(), ...(draft.password ? { password: draft.password } : {}) });
+  const connection = (): SyncTransportDraft => ({ endpoint: draft.endpoint.trim(), root: draft.root.trim(), user: draft.user.trim(), ...(draft.password ? { password: draft.password } : {}) });
   const saveConnection = () => task("transport", async () => { adopt(await saveTransport(connection())); setNotice("已保存连接设置"); });
-  // Saving first keeps the test honest: it always checks the configuration the user sees.
+  // 先保存再测试，保证测的就是用户眼前这份配置。
   const testConnection = () => task("test", async () => {
     adopt(await saveTransport(connection()));
-    const result = await testTransport({ kind: transport?.kind ?? "builtin-webdav" });
+    const result = await testTransport(connection());
     if (result.ok) setNotice(`连接成功（HTTP ${result.status ?? "?"}）`); else setError(result.message);
   });
-  const changeTransport = (kind: SyncTransportKind) => task("transport", async () => {
-    adopt(await saveTransport({ kind }));
-    await configureSync({ ...(kind === "plugin" && selected ? { pluginId: selected } : {}) });
-  });
+  const changing = !!state?.passphraseSet, mismatch = changing && !!confirm && confirm !== passphrase;
   const savePassphrase = () => task("口令", async () => {
-    const changing = !!state?.passphraseSet;
     await setSyncPassphrase(passphrase, changing ? current : undefined);
-    setPassphrase(""); setCurrent("");
+    setPassphrase(""); setConfirm(""); setCurrent("");
     setNotice(changing ? "远端已用新口令重写" : "已设置同步口令");
   });
   return <div ref={group}><Section title="同步">
-    <Setting icon={<ILink size={16}/>} title="存储位置" description={builtin ? "宿主直连，不需要安装插件" : "通过已安装的同步插件存取"}>
-      <select className="settings-select" aria-label="存储位置" disabled={!!busy || !loaded} value={transport?.kind ?? "builtin-webdav"} onChange={e => void changeTransport(e.target.value as SyncTransportKind)}>
-        {TRANSPORTS.map(([value, text]) => <option key={value} value={value}>{text}</option>)}
-      </select>
-    </Setting>
-    {builtin ? <div className="flex flex-col gap-2 px-3.5 py-3">
+    <div className="flex flex-col gap-2 px-3.5 py-3">
       <input className="settings-select w-full" aria-label="WebDAV 地址" placeholder="https://dav.jianguoyun.com/dav/" value={draft.endpoint} disabled={!!busy} spellCheck={false} onChange={e => setDraft({ ...draft, endpoint: e.target.value })}/>
       <div className="flex gap-2">
         <input className="settings-select flex-1" aria-label="WebDAV 目录" placeholder="hghub-sync" value={draft.root} disabled={!!busy} spellCheck={false} onChange={e => setDraft({ ...draft, root: e.target.value })}/>
@@ -86,16 +75,12 @@ export default function SettingsSync({ manage, manageImport }: { manage: () => v
       </div>
       <input className="settings-select w-full" aria-label="WebDAV 应用密码" type="password" autoComplete="new-password" spellCheck={false} placeholder={transport?.hasPassword ? "已保存，留空表示不修改" : "应用专用密码"} value={draft.password} disabled={!!busy} onChange={e => setDraft({ ...draft, password: e.target.value })}/>
       <div className="flex items-center justify-end gap-4 text-[12px] text-primary">
-        <button className="pressable disabled:opacity-50" disabled={!!busy} onClick={() => void saveConnection()}>{busy === "transport" ? "保存中…" : "保存"}</button>
+        <button className="pressable disabled:opacity-50" disabled={!!busy} onClick={() => void saveConnection()}>{busy === "transport" ? "保存中…" : "保存连接"}</button>
         <button className="pressable disabled:opacity-50" disabled={!!busy} onClick={() => void testConnection()}>{busy === "test" ? "测试中…" : "测试连接"}</button>
       </div>
-    </div> : plugins.length ? <Setting icon={<IChevR size={16}/>} title="同步插件" description={plugins.length > 1 ? "只使用一个" : `v${plugins[0]?.meta.version ?? ""}`}>
-      <select className="settings-select" aria-label="同步插件" disabled={!!busy || plugins.length < 2} value={selected} onChange={e => void configure({ pluginId: e.target.value })}>
-        {plugins.map(plugin => <option key={plugin.meta.id} value={plugin.meta.id}>{plugin.meta.name}</option>)}
-      </select>
-    </Setting> : <Setting icon={<IRefresh size={16}/>} title="安装同步插件" description="插件模式需要 kind 为 sync 的插件"><button className="pressable text-[12px] text-primary" onClick={manage}>前往插件中心</button></Setting>}
+    </div>
     <Setting icon={<IRefresh size={16}/>} title="启用同步" description={status.text}>
-      <Toggle label="启用同步" on={!!state?.enabled} disabled={!!busy || !loaded || (!builtin && !plugins.length)} onChange={enabled => void configure({ enabled, ...(!builtin && selected ? { pluginId: selected } : {}) })}/>
+      <Toggle label="启用同步" on={!!state?.enabled} disabled={!!busy || !loaded} onChange={enabled => void configure({ enabled })}/>
     </Setting>
     <Setting icon={<IDownload size={16}/>} title="同步" description={hint || "先合并再推送；只拉取不改动远端"}>
       <div className="flex flex-col items-end gap-2 text-[12px] text-primary">
@@ -104,13 +89,25 @@ export default function SettingsSync({ manage, manageImport }: { manage: () => v
         {remaining > 0 && <button className="pressable disabled:opacity-50" aria-label="继续同步" disabled={!ready || !!busy} onClick={() => void task("full", () => runSync("full"))}>{busy === "full" ? "同步中…" : `还有 ${remaining} 条，继续同步`}</button>}
       </div>
     </Setting>
-    <Setting icon={<ILockF size={16}/>} title="同步口令" description={state?.passphraseSet ? "已设置；更换时需要当前口令，口令不上传" : "各设备用同一口令才能读到同一份数据"}>
-      <div className="flex flex-wrap items-center justify-end gap-2">
-        {state?.passphraseSet && <input className="settings-select w-[116px]" aria-label="当前同步口令" type="password" autoComplete="current-password" spellCheck={false} placeholder="当前口令" value={current} disabled={!!busy} onChange={e => setCurrent(e.target.value)}/>}
-        <input className="settings-select w-[116px]" aria-label="新同步口令" type="password" autoComplete="new-password" spellCheck={false} placeholder={state?.passphraseSet ? "新口令" : "设置口令"} value={passphrase} disabled={!!busy} onChange={e => setPassphrase(e.target.value)}/>
-        <button className="pressable text-[12px] text-primary disabled:opacity-50" disabled={!!busy || !passphrase || (!!state?.passphraseSet && !current)} onClick={() => void savePassphrase()}>{busy === "口令" ? "保存中…" : "保存"}</button>
+    <div className="flex flex-col gap-2 px-3.5 py-3">
+      <div className="flex items-baseline justify-between gap-3"><span className="text-[12.5px]">同步口令{state?.passphraseSet ? " · 已设置" : ""}</span><span className="text-[11px] text-mut">{state?.passphraseSet ? "更换会重写远端全部记录" : "各设备必须使用同一口令"}</span></div>
+      <p className="text-[11px] text-mut">口令只在本机派生成加密密钥，不会上传；忘记后只能换成新口令重写远端。</p>
+      {state?.passphraseSet && <>
+        <label className="text-[11px] text-mut" htmlFor="sync-current">当前口令</label>
+        <input id="sync-current" className="settings-select w-full" aria-label="当前口令" type="password" autoComplete="current-password" spellCheck={false} value={current} disabled={!!busy} onChange={e => setCurrent(e.target.value)}/>
+      </>}
+      <label className="text-[11px] text-mut" htmlFor="sync-new">{state?.passphraseSet ? "新口令" : "设置口令（至少 8 位）"}</label>
+      <input id="sync-new" className="settings-select w-full" aria-label={state?.passphraseSet ? "新口令" : "设置口令"} type="password" autoComplete="new-password" spellCheck={false} value={passphrase} disabled={!!busy} onChange={e => setPassphrase(e.target.value)}/>
+      {!!state?.passphraseSet && <>
+        <label className="text-[11px] text-mut" htmlFor="sync-confirm">确认新口令</label>
+        <input id="sync-confirm" className="settings-select w-full" aria-label="确认新口令" type="password" autoComplete="new-password" spellCheck={false} value={confirm} disabled={!!busy} onChange={e => setConfirm(e.target.value)}/>
+        {mismatch && <p role="alert" className="text-[11px] text-danger">两次输入的新口令不一致</p>}
+      </>}
+      <div className="flex items-center justify-between gap-3 pt-1">
+        <span className="text-[11px] text-mut">{state?.passphraseSet ? "换完后其他设备也要改成新口令" : "设置后即可开始同步"}</span>
+        <button className="pressable text-[12px] text-primary disabled:opacity-50" disabled={!!busy || !passphrase || mismatch || (state?.passphraseSet === true && (!current || !confirm))} onClick={() => void savePassphrase()}>{busy === "口令" ? "保存中…" : (state?.passphraseSet ? "保存新口令" : "设置口令")}</button>
       </div>
-    </Setting>
+    </div>
     <Setting icon={<IPhone size={16}/>} title="设备名" description={state ? `设备 ID ${state.deviceId.slice(0, 8)}` : undefined}>
       <input className="settings-select w-[132px]" aria-label="设备名" value={label} maxLength={40} disabled={!!busy} onChange={e => setLabel(e.target.value)} onBlur={() => { if (state && label.trim() && label.trim() !== state.deviceLabel) void configure({ deviceLabel: label.trim() }); }} onKeyDown={e => { if (e.key === "Enter") e.currentTarget.blur(); }}/>
     </Setting>

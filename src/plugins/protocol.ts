@@ -10,7 +10,7 @@ export interface Setting {
   options?: { value: string; label: string }[];
 }
 export interface PluginMeta {
-  id: string; name: string; version: string; protocol: 1; kind?: "source" | "resolver" | "sync";
+  id: string; name: string; version: string; protocol: 1; kind?: "source" | "resolver";
   description?: string; author?: string; homepage?: string; updateUrl?: string; matches?: string[]; linkDomains?: string[];
   defaultHeaders?: Record<string, string>; timeouts?: Partial<Record<"read" | "playback" | "login" | "transform", number>>;
   features?: string[]; requires?: { type: "feature" | "api"; name: string }[];
@@ -73,9 +73,8 @@ export interface Programme { title: string; startAt: number; endAt: number; desc
 export interface TransformParams { kind: "image" | "playlist" | "segment" | "key"; name: string; state?: Json; url: string; contentType?: string; data: Uint8Array }
 /** Six per-record-type switches; the old coarse `library` expands to the first three. */
 export interface SyncScope { libraryEntry: boolean; progress: boolean; assoc: boolean; prefs: boolean; pluginSettings: boolean; installed: boolean }
-export type SyncTransportKind = "builtin-webdav" | "plugin";
 /** Where records live. Credentials stay local; the password is never returned. */
-export interface SyncTransport { kind: SyncTransportKind; endpoint?: string; root?: string; user?: string; hasPassword: boolean; pluginId?: string }
+export interface SyncTransport { kind?: "builtin-webdav"; endpoint?: string; root?: string; user?: string; hasPassword: boolean }
 /** Two devices changed the same plugin setting within five minutes; the host keeps the LWW value until resolved. */
 export interface SyncConflict { key: string; pluginId: string; settingKey: string; local: Json; remote: Json; at: number }
 export interface SyncRecord { key: string; updatedAt: number; deviceId: string; deleted?: true; value?: Json }
@@ -97,7 +96,7 @@ export interface SyncHistoryEntry {
   remaining?: number; complete?: boolean;
 }
 export interface SyncState {
-  deviceId: string; deviceLabel: string; enabled: boolean; pluginId: string | null; scope: SyncScope;
+  deviceId: string; deviceLabel: string; enabled: boolean; scope: SyncScope;
   autoIntervalMin: number; lastSyncAt: number | null; lastResult: SyncRunResult | null;
   passphraseSet: boolean; pending: SyncPendingPlugin[]; history: SyncHistoryEntry[]; transport: SyncTransport;
   conflicts: SyncConflict[];

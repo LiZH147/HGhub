@@ -12,7 +12,7 @@ import { movedBefore } from "../plugins/HomeArrangement";
 const statuses: Record<InstalledPlugin["status"], string> = { ready: "已就绪", unloaded: "待加载", failed: "运行失败", incompatible: "不兼容", disabled: "已停用" };
 type PluginKind = "source" | "resolver" | "sync";
 const KIND_LABELS: Record<PluginKind, string> = { source: "内容源", resolver: "解析器", sync: "同步" };
-const pluginKind = (plugin: InstalledPlugin): PluginKind => plugin.meta.kind === "resolver" ? "resolver" : plugin.meta.kind === "sync" ? "sync" : "source";
+const pluginKind = (plugin: InstalledPlugin): PluginKind => plugin.meta.kind === "resolver" ? "resolver" : "source";
 function ErrorMessage({ error }: { error: string }) { return error ? <div className="hpp-error" role="alert">{error}</div> : null; }
 export default function Plugins({onBack,focusId,importLocation}: {onBack:()=>void;focusId?:string;importLocation?:string}) {
   const host=useHost();

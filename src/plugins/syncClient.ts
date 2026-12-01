@@ -1,14 +1,14 @@
 import { pluginCommand, pluginError } from "./client";
-import type { SyncRunResult, SyncScope, SyncState, SyncTransport, SyncTransportKind } from "./protocol";
+import type { SyncRunResult, SyncScope, SyncState, SyncTransport } from "./protocol";
 import { applyAppPrefs, collectAppPrefs } from "./syncScope";
 
 /** Trigger timings fixed by docs/sync-contract.md §9. Timers only exist while the application runs. */
 const STARTUP_DELAY = 5_000, LIBRARY_DEBOUNCE = 20_000, PLAYBACK_DELAY = 30_000, FAILURE_COOLDOWN = 60_000;
 
 type SyncMode = "full" | "pull";
-export interface SyncConfigureChanges { enabled?: boolean; pluginId?: string | null; deviceLabel?: string; scope?: SyncScope; autoIntervalMin?: number }
+export interface SyncConfigureChanges { enabled?: boolean; deviceLabel?: string; scope?: SyncScope; autoIntervalMin?: number }
 /** Draft for one save or test call; omitted fields keep their stored value, an empty password keeps the saved one. */
-export interface SyncTransportDraft { kind?: SyncTransportKind; endpoint?: string; root?: string; user?: string; password?: string; clearPassword?: boolean }
+export interface SyncTransportDraft { endpoint?: string; root?: string; user?: string; password?: string; clearPassword?: boolean }
 export interface SyncTransportTest { ok: boolean; status: number | null; message: string }
 export interface SyncSnapshot { state: SyncState | null; running: boolean }
 export interface SyncStatusLine { text: string; tone: "idle" | "busy" | "error" }
@@ -99,7 +99,7 @@ export const runSync = (mode: SyncMode = "full") => perform("sync.run", mode);
 export const overwriteRemote = () => perform("sync.overwrite.remote");
 export const resetRemote = () => perform("sync.reset.remote");
 
-const shouldAutoRun = () => !!state?.enabled && state.passphraseSet && !!state.pluginId;
+const shouldAutoRun = () => !!state?.enabled && state.passphraseSet && !!state.transport?.endpoint;
 function scheduleInterval() {
   window.clearInterval(intervalTimer); intervalTimer = undefined;
   if (!state?.autoIntervalMin) return;

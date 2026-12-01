@@ -64,7 +64,7 @@ export default function (hg) {
 | `author` | 否 | 作者名 |
 | `homepage` | 否 | 主页或反馈地址 |
 | `updateUrl` | 否 | 检查更新时取回新文件的地址（§5.2） |
-| `kind` | 否 | `source`（默认）、`resolver` 或 `sync`；解析器见 [06 §3](06-capabilities.md)，同步插件见 [06 §18](06-capabilities.md) |
+| `kind` | 否 | `source`（默认）或 `resolver`；解析器见 [06 §3](06-capabilities.md) |
 | `matches` | 解析器必需 | 主机模式数组，声明该解析器能处理哪些播放页（写法见 [06 §3](06-capabilities.md)） |
 | `defaultHeaders` | 否 | 媒体请求的默认请求头，优先级见 [05 §7.4](05-content-model.md) |
 | `timeouts` | 否 | 各类调用的时间预算（秒），上限见 [02 §5.2](02-runtime.md) |
