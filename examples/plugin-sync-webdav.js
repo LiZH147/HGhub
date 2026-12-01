@@ -1,7 +1,7 @@
 export const meta = {
   id: "sync-webdav",
   name: "WebDAV 同步",
-  version: "1.1.0",
+  version: "1.2.0",
   protocol: 1,
   kind: "sync",
   // 自建 NAS 常见 http 部署；能用 https 就不要用 http，凭据在 http 下是明文。
@@ -36,14 +36,15 @@ export default function (hg) {
   const encode = parts => parts.map(p => encodeURIComponent(p)).join("/");
 
   // 集合类请求（MKCOL/PROPFIND）必须以 "/" 结尾，坚果云对无斜杠的集合路径返回 409。
-  const pathOf = (cfg, parts, slash) => cfg.base + "/" + encode([...cfg.segments, ...parts]) + (slash ? "/" : "");
+  // parts 相对 root；MKCOL 传的是已含 root 的完整路径（absolute）。
+  const pathOf = (cfg, parts, slash, absolute) => cfg.base + "/" + encode(absolute ? parts : [...cfg.segments, ...parts]) + (slash ? "/" : "");
 
-  const call = async (cfg, { method, parts, body, contentType, depth, slash }) => {
+  const call = async (cfg, { method, parts, body, contentType, depth, slash, absolute }) => {
     const headers = { Authorization: cfg.auth };
     if (depth) headers.Depth = depth;
     if (contentType) headers["Content-Type"] = contentType;
     const res = await hg.http.fetch({
-      url: pathOf(cfg, parts, slash),
+      url: pathOf(cfg, parts, slash, absolute),
       method,
       headers,
       body,
@@ -59,7 +60,7 @@ export default function (hg) {
   };
 
   const mkcol = async (cfg, parts) => {
-    const res = await call(cfg, { method: "MKCOL", parts, slash: true });
+    const res = await call(cfg, { method: "MKCOL", parts, slash: true, absolute: true });
     if (![200, 201, 204, 301, 302, 405].includes(res.status)) {
       throw new hg.PluginError("UPSTREAM_ERROR", "无法创建 WebDAV 目录（HTTP " + res.status + "）");
     }
