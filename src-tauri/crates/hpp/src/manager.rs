@@ -1938,7 +1938,7 @@ impl PluginManager {
         for plugin in plugins {
             let plugin = plugin.lock().await;
             let meta = &plugin.entry.meta;
-            let mut value = json!({ "id": meta.id, "name": meta.name, "version": meta.version });
+            let mut value = json!({ "id": meta.id, "name": meta.name, "version": meta.version, "kind": meta.kind });
             if let Some(source) = &plugin.entry.source {
                 value["source"] = json!(source);
             }
@@ -2006,6 +2006,13 @@ impl PluginManager {
                     }
                 }
                 crate::sync::Kind::Installed => {
+                    // Only content software is offered for installation. Entries without a kind come
+                    // from builds that also synced sync plugins, which no longer exist here.
+                    let kind = value["kind"].as_str().unwrap_or_default();
+                    if !matches!(kind, "source" | "resolver") {
+                        cache.remove(&record.key);
+                        continue;
+                    }
                     match value["id"].as_str() {
                         Some(id) if !installed.iter().any(|installed| installed == id) => {
                             pending.push(value.clone())
