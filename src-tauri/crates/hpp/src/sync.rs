@@ -136,6 +136,12 @@ pub fn round_limit() -> usize {
     ROUND_LIMIT
 }
 
+/// Split one direction into this run's share and the leftover for later runs.
+pub fn round_cap(total: usize) -> (usize, usize) {
+    let processed = total.min(ROUND_LIMIT);
+    (processed, total - processed)
+}
+
 pub fn random_salt() -> Vec<u8> {
     let mut salt = [0u8; 16];
     rand::rngs::OsRng.fill_bytes(&mut salt);
@@ -608,6 +614,40 @@ pub fn library_data(records: &[Record]) -> Result<Data> {
     Ok(data)
 }
 
+/// Apply merged records onto the current library, touching only the enabled record kinds.
+pub fn apply_library(data: &mut Data, merged: &Data, scope: &Scope) -> Result<()> {
+    if scope.library_entry {
+        data.entries = merged.entries.clone();
+    }
+    if scope.progress {
+        data.progress = merged.progress.clone();
+    }
+    if scope.assoc {
+        data.associations = merged.associations.clone();
+    }
+    if scope.library_entry || scope.progress {
+        // Keep the stored progress summary consistent with whichever half changed.
+        let mut latest: BTreeMap<String, (u64, Value)> = BTreeMap::new();
+        for progress in data.progress.values() {
+            let key =
+                serde_json::to_string(&json!([progress["pluginId"], progress["mediaId"]])).unwrap();
+            let at = progress["at"].as_u64().unwrap_or(0);
+            if latest.get(&key).is_none_or(|(current, _)| at > *current) {
+                latest.insert(key, (at, progress.clone()));
+            }
+        }
+        for (key, entry) in data.entries.iter_mut() {
+            match latest.get(key) {
+                Some((_, progress)) => entry["lastProgress"] = progress.clone(),
+                None => {
+                    entry.as_object_mut().unwrap().remove("lastProgress");
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
 #[serde(rename_all = "camelCase")]
 pub struct Cached {
@@ -644,23 +684,65 @@ pub fn cache_record(
     }
 }
 
-#[derive(Clone, Debug, Serialize, Deserialize)]
+#[derive(Clone, Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Scope {
-    pub library: bool,
+    pub library_entry: bool,
+    pub progress: bool,
+    pub assoc: bool,
     pub prefs: bool,
     pub plugin_settings: bool,
     pub installed: bool,
 }
 
+// The first version grouped the whole library under one switch; expand it on read.
+impl<'de> Deserialize<'de> for Scope {
+    fn deserialize<D: serde::Deserializer<'de>>(
+        deserializer: D,
+    ) -> std::result::Result<Self, D::Error> {
+        let fields = BTreeMap::<String, bool>::deserialize(deserializer)?;
+        let library = fields.get("library").copied();
+        let pick = |name: &str| fields.get(name).copied().or(library).unwrap_or(true);
+        Ok(Self {
+            library_entry: pick("libraryEntry"),
+            progress: pick("progress"),
+            assoc: pick("assoc"),
+            prefs: fields.get("prefs").copied().unwrap_or(true),
+            plugin_settings: fields.get("pluginSettings").copied().unwrap_or(true),
+            installed: fields.get("installed").copied().unwrap_or(true),
+        })
+    }
+}
+
 impl Default for Scope {
     fn default() -> Self {
         Self {
-            library: true,
+            library_entry: true,
+            progress: true,
+            assoc: true,
             prefs: true,
             plugin_settings: true,
             installed: true,
         }
+    }
+}
+
+impl Scope {
+    /// Whether records of this kind are generated and pushed on this device.
+    pub fn allows(&self, kind: Kind) -> bool {
+        match kind {
+            Kind::Entry => self.library_entry,
+            Kind::Progress => self.progress,
+            Kind::Assoc => self.assoc,
+            Kind::PrefApp => self.prefs,
+            Kind::PrefPlugin => self.plugin_settings,
+            Kind::Installed => self.installed,
+            Kind::Other => true,
+        }
+    }
+
+    pub fn any_library(&self) -> bool {
+        self.library_entry || self.progress || self.assoc
     }
 }
 

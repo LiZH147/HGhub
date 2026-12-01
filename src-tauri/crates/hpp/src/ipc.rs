@@ -174,7 +174,7 @@ pub async fn dispatch(
         ),
         "sync.passphrase.set" => json!(
             manager
-                .sync_passphrase(text(p, "passphrase")?)
+                .sync_passphrase(text(p, "passphrase")?, p["current"].as_str())
                 .await?
         ),
         "sync.run" => manager

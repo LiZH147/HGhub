@@ -233,6 +233,7 @@ async fn manager_sync_pushes_ciphertext_and_pulls_remote_changes() {
     assert_eq!(info.status, "ready");
     assert!(info.methods.iter().any(|method| method == "sync.list"));
 
+    host.sync_transport_set(&json!({ "kind": "plugin" })).unwrap();
     let configure = |patch: Value| -> sync::Config { serde_json::from_value(patch).unwrap() };
     let state = host
         .sync_configure(configure(json!({
@@ -252,7 +253,7 @@ async fn manager_sync_pushes_ciphertext_and_pulls_remote_changes() {
     assert_eq!(result["ok"], false);
     assert_eq!(result["error"]["code"], "AUTH_REQUIRED");
 
-    let state = host.sync_passphrase("同步口令").await.unwrap();
+    let state = host.sync_passphrase("同步口令", None).await.unwrap();
     assert_eq!(state["passphraseSet"], true);
     let secret: sync::Secret = serde_json::from_slice(
         &std::fs::read(dir.path().join("sync").join("secret.json")).unwrap(),
@@ -436,6 +437,7 @@ async fn synced() -> (PluginManager, tempfile::TempDir) {
     ))
     .unwrap();
     host.import_code(code, None, false).await.unwrap();
+    host.sync_transport_set(&json!({ "kind": "plugin" })).unwrap();
     host.sync_configure(
         serde_json::from_value(json!({
             "pluginId": "fixture.sync",
@@ -446,7 +448,7 @@ async fn synced() -> (PluginManager, tempfile::TempDir) {
     )
     .await
     .unwrap();
-    host.sync_passphrase("同步口令").await.unwrap();
+    host.sync_passphrase("同步口令", None).await.unwrap();
     host.library
         .operation(
             "put",
@@ -604,6 +606,182 @@ async fn damaged_state_history_degrades_to_empty() {
     assert_eq!(
         host.sync_state().await["history"].as_array().unwrap().len(),
         0
+    );
+}
+
+#[tokio::test]
+async fn passphrase_change_rewrites_remote_and_rejects_the_old_key() {
+    let (host, dir) = synced().await;
+    let first = host
+        .sync_run("rotate-1".into(), BTreeMap::new(), SyncMode::Full)
+        .await;
+    assert_eq!(first["ok"], true, "{first}");
+    let secret_path = dir.path().join("sync").join("secret.json");
+    let before: sync::Secret =
+        serde_json::from_slice(&std::fs::read(&secret_path).unwrap()).unwrap();
+    let old_key = before.bytes().unwrap();
+
+    // A wrong or missing current passphrase changes nothing.
+    assert_eq!(
+        host.sync_passphrase("新口令", Some("错误口令"))
+            .await
+            .unwrap_err()
+            .code,
+        "AUTH_INVALID"
+    );
+    assert!(host.sync_passphrase("新口令", None).await.is_err());
+    let untouched: sync::Secret =
+        serde_json::from_slice(&std::fs::read(&secret_path).unwrap()).unwrap();
+    assert_eq!(untouched.key, before.key);
+
+    let state = host
+        .sync_passphrase("新口令", Some("同步口令"))
+        .await
+        .unwrap();
+    assert_eq!(state["passphraseSet"], true);
+    let after: sync::Secret =
+        serde_json::from_slice(&std::fs::read(&secret_path).unwrap()).unwrap();
+    let new_key = after.bytes().unwrap();
+    assert_ne!(new_key, old_key);
+
+    // Every record was rewritten under the new key and stays readable.
+    let entry = sync::entry_key("[\"fixture.content\",\"m1\"]");
+    let stored = remote_record(&host, &new_key, &entry).await;
+    let payload =
+        sync::unseal(&new_key, stored["key"].as_str().unwrap(), &stored["value"]).unwrap();
+    assert_eq!(payload.key, entry);
+    assert_eq!(payload.value.unwrap()["favorite"], true);
+    // The remote check record follows the new key only.
+    let encryption = remote_record(&host, &new_key, sync::ENCRYPTION_KEY).await;
+    assert!(sync::check_matches(&new_key, &encryption["value"]["check"]));
+    assert!(!sync::check_matches(&old_key, &encryption["value"]["check"]));
+
+    // A device still holding the old key is refused instead of overwriting anything.
+    drop(host);
+    std::fs::write(&secret_path, serde_json::to_vec(&before).unwrap()).unwrap();
+    let stale = PluginManager::open(dir.path().into()).unwrap();
+    let refused = stale
+        .sync_run("rotate-2".into(), BTreeMap::new(), SyncMode::Full)
+        .await;
+    assert_eq!(refused["ok"], false, "{refused}");
+    assert_eq!(refused["error"]["code"], "AUTH_INVALID", "{refused}");
+}
+
+#[tokio::test]
+async fn passphrase_change_rolls_back_when_the_remote_check_write_fails() {
+    let (host, dir) = synced().await;
+    let first = host
+        .sync_run("rollback-1".into(), BTreeMap::new(), SyncMode::Full)
+        .await;
+    assert_eq!(first["ok"], true, "{first}");
+    let secret_path = dir.path().join("sync").join("secret.json");
+    let before: sync::Secret =
+        serde_json::from_slice(&std::fs::read(&secret_path).unwrap()).unwrap();
+
+    // Record rewrites succeed; only the encryption check write fails.
+    host.call(
+        "fixture.sync",
+        "sync.get",
+        json!({ "keys": ["__failcheck__"] }),
+        "rollback-2".into(),
+    )
+    .await
+    .unwrap();
+    let error = host
+        .sync_passphrase("新口令", Some("同步口令"))
+        .await
+        .unwrap_err();
+    assert_eq!(error.code, "UPSTREAM_ERROR");
+    // The stored secret is rolled back to the old key and the remote check still matches it.
+    let restored: sync::Secret =
+        serde_json::from_slice(&std::fs::read(&secret_path).unwrap()).unwrap();
+    assert_eq!(restored.key, before.key);
+    assert_eq!(restored.salt, before.salt);
+    assert!(sync::check_matches(
+        &restored.bytes().unwrap(),
+        &before.check
+    ));
+    // The device keeps syncing with the old passphrase.
+    let resumed = host
+        .sync_run("rollback-3".into(), BTreeMap::new(), SyncMode::Full)
+        .await;
+    assert_eq!(resumed["ok"], true, "{resumed}");
+}
+
+#[test]
+fn round_cap_reports_leftovers_beyond_the_round_limit() {
+    assert_eq!(sync::round_cap(10), (10, 0));
+    assert_eq!(sync::round_cap(2000), (2000, 0));
+    assert_eq!(sync::round_cap(2500), (2000, 500));
+}
+
+async fn remote_optional(host: &PluginManager, key: &[u8; 32], logical: &str) -> Value {
+    let remote_key = if logical == sync::ENCRYPTION_KEY {
+        logical.to_string()
+    } else {
+        sync::opaque_key(key, logical)
+    };
+    let result = host
+        .call(
+            "fixture.sync",
+            "sync.get",
+            json!({ "keys": [remote_key] }),
+            format!("probe-{}", logical.len()),
+        )
+        .await
+        .unwrap();
+    result["records"]
+        .as_array()
+        .and_then(|records| records.first())
+        .cloned()
+        .unwrap_or(Value::Null)
+}
+
+#[tokio::test]
+async fn scope_flags_select_the_generated_record_kinds() {
+    let (host, dir) = synced().await;
+    host.sync_configure(
+        serde_json::from_value(json!({
+            "scope": {
+                "libraryEntry": false,
+                "progress": true,
+                "assoc": false,
+                "prefs": false,
+                "pluginSettings": false,
+                "installed": false,
+            }
+        }))
+        .unwrap(),
+    )
+    .await
+    .unwrap();
+    let state = host.sync_state().await;
+    assert_eq!(state["scope"]["libraryEntry"], false);
+    assert_eq!(state["scope"]["progress"], true);
+    assert_eq!(state["scope"]["pluginSettings"], false);
+
+    let run = host
+        .sync_run("scope-1".into(), BTreeMap::new(), SyncMode::Full)
+        .await;
+    assert_eq!(run["ok"], true, "{run}");
+    assert_eq!(run["complete"], true, "{run}");
+    let secret: sync::Secret =
+        serde_json::from_slice(&std::fs::read(dir.path().join("sync").join("secret.json")).unwrap())
+            .unwrap();
+    let key = secret.bytes().unwrap();
+    let entry = sync::entry_key("[\"fixture.content\",\"m1\"]");
+    let progress = sync::progress_key("fixture.content", "m1", Some("main"), "e1");
+    assert!(
+        remote_optional(&host, &key, &entry).await.is_null(),
+        "disabled entry scope must not push entries"
+    );
+    assert!(!remote_optional(&host, &key, &progress).await.is_null());
+    // Pulling with entries disabled keeps the local entry intact.
+    assert_eq!(
+        host.library
+            .operation("get", &json!({"pluginId":"fixture.content","mediaId":"m1"}))
+            .unwrap()["favorite"],
+        true
     );
 }
 

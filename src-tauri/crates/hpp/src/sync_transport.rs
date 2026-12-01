@@ -5,7 +5,7 @@
 use crate::network::{Network, Queue};
 use crate::{PluginError, Result};
 use base64::{engine::general_purpose::STANDARD, Engine as _};
-use reqwest::header::{HeaderMap, HeaderValue, AUTHORIZATION, CONTENT_TYPE, DEPTH};
+use reqwest::header::{HeaderMap, HeaderName, HeaderValue, AUTHORIZATION, CONTENT_TYPE};
 use reqwest::Method;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
@@ -160,7 +160,7 @@ impl WebDav {
         }
         if let Some(depth) = depth {
             if let Ok(value) = HeaderValue::from_str(depth) {
-                headers.insert(DEPTH, value);
+                headers.insert(HeaderName::from_static("depth"), value);
             }
         }
         if with_body {
@@ -302,6 +302,23 @@ impl WebDav {
         Ok(if ignored.is_empty() { json!({}) } else { json!({ "ignored": ignored }) })
     }
 
+    /// Removes record files by opaque key; a missing file already counts as removed.
+    pub async fn delete(&self, keys: &[String], cancel: &CancellationToken) -> Result<()> {
+        for key in keys {
+            let mut parts = self.records();
+            parts.push(format!("{key}{FILE_SUFFIX}"));
+            let url = self.url(&parts, false);
+            let (status, _) = self.send(Method::DELETE, url, None, None, cancel).await?;
+            if status >= 300 && status != 404 {
+                return Err(PluginError::new(
+                    "UPSTREAM_ERROR",
+                    format!("删除远端记录失败（HTTP {status}）"),
+                ));
+            }
+        }
+        Ok(())
+    }
+
     pub async fn begin(&self, device: &str, cancel: &CancellationToken) -> Result<()> {
         let url = self.url(&self.lock(), false);
         let (status, body) = self.send(Method::GET, url.clone(), None, None, cancel).await?;
@@ -393,7 +410,8 @@ fn rfc1123_millis(text: &str) -> Option<u64> {
     let mut parts = text.split_whitespace();
     let _weekday = parts.next()?;
     let day: i64 = parts.next()?.trim_end_matches(',').parse().ok()?;
-    let month = MONTHS.iter().position(|name| *name == parts.next()?)? as i64 + 1;
+    let token = parts.next()?;
+    let month = MONTHS.iter().position(|name| *name == token)? as i64 + 1;
     let year: i64 = parts.next()?.parse().ok()?;
     let clock = parts.next()?;
     let mut hms = clock.split(':');

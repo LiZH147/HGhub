@@ -44,6 +44,14 @@ export default (hg) => {
         }
         return { records: [], missing: [counts.join(",") + ",log=" + ((await hg.storage.get("calls:log")) || "")] };
       }
+      if (keys.includes("__failput__")) {
+        await hg.storage.set("calls:failput", true);
+        return { records: [], missing: [] };
+      }
+      if (keys.includes("__failcheck__")) {
+        await hg.storage.set("calls:failcheck", true);
+        return { records: [], missing: [] };
+      }
       const records = [];
       const missing = [];
       for (const key of keys) {
@@ -59,6 +67,13 @@ export default (hg) => {
     async put({ records }) {
       await bump("put");
       for (const record of records) {
+        // Deterministic failure injection for the rotation rollback test.
+        if (record.key === "meta.encryption" && (await hg.storage.get("calls:failcheck"))) {
+          throw new hg.PluginError("UPSTREAM_ERROR", "虚构写入失败");
+        }
+        if (record.key !== "meta.encryption" && (await hg.storage.get("calls:failput"))) {
+          throw new hg.PluginError("UPSTREAM_ERROR", "虚构写入失败");
+        }
         await hg.storage.set(PREFIX + record.key, {
           key: record.key,
           updatedAt: record.updatedAt,

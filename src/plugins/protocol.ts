@@ -92,6 +92,8 @@ export interface SyncPendingPlugin { id: string; name: string; version: string; 
 export interface SyncHistoryEntry {
   at: number; ok: boolean; pushed: number; pulled: number; removed: number; ignored: number;
   error?: { code: string; message: string };
+  /** Records left over the per-run limit for this run. */
+  remaining?: number; complete?: boolean;
 }
 export interface SyncState {
   deviceId: string; deviceLabel: string; enabled: boolean; pluginId: string | null; scope: SyncScope;

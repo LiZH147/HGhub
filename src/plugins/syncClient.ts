@@ -32,13 +32,14 @@ export function formatSyncTime(at: number) {
 /** 用户能看懂的一句话。同步失败只影响同步本身，本机片库与偏好不动。 */
 const FAILURE_TEXT: Record<string, string> = {
   RATE_LIMITED: "另一台设备正在同步，稍后再试",
-  AUTH_INVALID: "同步口令或插件凭据不正确，请检查设置",
   AUTH_REQUIRED: "请先设置同步口令",
   NETWORK: "网络不可用，稍后会自动重试",
   TIMEOUT: "网络超时，稍后会自动重试",
   STORAGE_FULL: "本机存储空间不足",
 };
 export function syncFailureText(code: string, message?: string): string {
+  // 口令类错误的宿主原文（"当前同步口令不正确" / "同步口令不正确"）比通用文案有用。
+  if (code === "AUTH_INVALID") return message || "同步口令或插件凭据不正确";
   return FAILURE_TEXT[code] || message || "同步失败";
 }
 export function syncErrorMessage(error: unknown): string {

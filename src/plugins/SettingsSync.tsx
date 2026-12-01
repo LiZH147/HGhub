@@ -50,7 +50,7 @@ export default function SettingsSync({ manage, manageImport }: { manage: () => v
   const ready = !!state?.enabled && !!state?.passphraseSet && (builtin || !!state?.pluginId);
   const hint = !state ? "" : !state.passphraseSet ? "先设置同步口令" : builtin && !transport?.endpoint ? "先填写 WebDAV 地址" : !builtin && !state.pluginId ? "先选择同步插件" : !state.enabled ? "启用同步后可手动触发" : "";
   const status = syncStatusLine(snapshot), history = state?.history ?? [];
-  const counts = (entry: SyncHistoryEntry) => [`推送 ${entry.pushed}`, `拉取 ${entry.pulled}`, ...(entry.removed ? [`删除 ${entry.removed}`] : []), ...(entry.ignored ? [`忽略 ${entry.ignored}`] : [])].join(" · ");
+  const counts = (entry: SyncHistoryEntry) => [`推送 ${entry.pushed}`, `拉取 ${entry.pulled}`, ...(entry.removed ? [`删除 ${entry.removed}`] : []), ...(entry.ignored ? [`忽略 ${entry.ignored}`] : []), ...(entry.complete === false ? [`还有 ${entry.remaining ?? 0} 条未完成`] : [])].join(" · ");
   const connection = (): SyncTransportDraft => ({ kind: transport?.kind ?? "builtin-webdav", endpoint: draft.endpoint.trim(), root: draft.root.trim(), user: draft.user.trim(), ...(draft.password ? { password: draft.password } : {}) });
   const saveConnection = () => task("transport", async () => { adopt(await saveTransport(connection())); setNotice("已保存连接设置"); });
   // Saving first keeps the test honest: it always checks the configuration the user sees.
@@ -67,7 +67,7 @@ export default function SettingsSync({ manage, manageImport }: { manage: () => v
     const changing = !!state?.passphraseSet;
     await setSyncPassphrase(passphrase, changing ? current : undefined);
     setPassphrase(""); setCurrent("");
-    setNotice(changing ? "已更换同步口令" : "已设置同步口令");
+    setNotice(changing ? "远端已用新口令重写" : "已设置同步口令");
   });
   return <div ref={group}><Section title="同步">
     <Setting icon={<ILink size={16}/>} title="存储位置" description={builtin ? "宿主直连，不需要安装插件" : "通过已安装的同步插件存取"}>

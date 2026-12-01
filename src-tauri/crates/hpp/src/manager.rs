@@ -100,6 +100,8 @@ struct SyncRun {
     pulled: usize,
     removed: usize,
     ignored: usize,
+    /// Records left for the next run because of the per-direction limit.
+    remaining: usize,
     applied: Option<Value>,
 }
 
@@ -111,6 +113,8 @@ impl SyncRun {
             "pulled": self.pulled,
             "removed": self.removed,
             "ignored": self.ignored,
+            "remaining": self.remaining,
+            "complete": self.remaining == 0,
             "at": at,
             "error": error,
         });
@@ -985,18 +989,24 @@ impl PluginManager {
     }
     // Derive once, locally. An existing remote encryption record owns the salt, so every device
     // with the same passphrase derives the same key.
-    pub async fn sync_passphrase(&self, passphrase: &str) -> Result<Value> {
+    pub async fn sync_passphrase(&self, passphrase: &str, current: Option<&str>) -> Result<Value> {
         if passphrase.trim().is_empty() {
             return Err(PluginError::invalid("同步口令不能为空"));
         }
         let state = self.sync.state();
-        let encryption = match state.plugin_id.as_deref().filter(|_| state.enabled) {
-            Some(plugin) => {
-                self.sync_remote_encryption(plugin, &uuid::Uuid::new_v4().to_string())
-                    .await?
-            }
-            None => None,
+        let extant = self.sync.secret();
+        let request_id = uuid::Uuid::new_v4().to_string();
+        let plugin = if self.transport().builtin() {
+            String::new()
+        } else {
+            state
+                .plugin_id
+                .clone()
+                .ok_or_else(|| PluginError::new("UNSUPPORTED", "未选择同步插件"))?
         };
+        let encryption = self
+            .sync_remote_encryption(&plugin, &request_id)
+            .await?;
         let (salt, iterations) = match &encryption {
             Some(encryption) => (
                 crate::sync::salt_of(encryption)
@@ -1005,14 +1015,157 @@ impl PluginManager {
             ),
             None => (self.sync.local_salt(), crate::sync::ITERATIONS),
         };
-        let key = crate::sync::derive_with(passphrase, &salt, iterations);
-        if let Some(encryption) = &encryption {
-            if !crate::sync::check_matches(&key, &encryption["check"]) {
+        let candidate = crate::sync::derive_with(passphrase, &salt, iterations);
+        let Some(encryption) = encryption else {
+            self.sync.store_secret(&candidate, &salt, iterations)?;
+            return Ok(self.sync_state().await);
+        };
+        let Some(extant) = extant else {
+            // First device on an existing remote: this passphrase has to open it.
+            if !crate::sync::check_matches(&candidate, &encryption["check"]) {
                 return Err(PluginError::new("AUTH_INVALID", "同步口令不正确"));
             }
+            self.sync.store_secret(&candidate, &salt, iterations)?;
+            return Ok(self.sync_state().await);
+        };
+        let previous_key = extant.bytes()?;
+        let previous_salt = extant
+            .salt()
+            .ok_or_else(|| PluginError::internal("同步密钥损坏，请重新设置同步口令"))?;
+        if candidate == previous_key {
+            // Entering the same passphrase again stays a local no-op.
+            self.sync.store_secret(&candidate, &salt, iterations)?;
+            return Ok(self.sync_state().await);
         }
-        self.sync.store_secret(&key, &salt, iterations)?;
+        let Some(current) = current else {
+            return Err(PluginError::invalid("更换同步口令需要提供当前口令"));
+        };
+        if !crate::sync::check_matches(
+            &crate::sync::derive_with(current, &salt, iterations),
+            &encryption["check"],
+        ) {
+            return Err(PluginError::new("AUTH_INVALID", "当前同步口令不正确"));
+        }
+        self.sync_reencrypt(
+            &plugin,
+            &request_id,
+            &state,
+            (&previous_key, &previous_salt, extant.iterations),
+            (&candidate, &salt, iterations),
+        )
+        .await?;
         Ok(self.sync_state().await)
+    }
+    // Rewrite every remote record under the new key. New copies are written first and the old
+    // ones are removed only at the end, so a failure leaves the old key fully usable.
+    async fn sync_reencrypt(
+        &self,
+        plugin: &str,
+        request_id: &str,
+        state: &crate::sync::State,
+        previous: (&[u8; 32], &[u8], u32),
+        next: (&[u8; 32], &[u8], u32),
+    ) -> Result<()> {
+        let (previous_key, previous_salt, previous_iterations) = previous;
+        let (new_key, new_salt, new_iterations) = next;
+        let mut remote_keys: Vec<String> = Vec::new();
+        let mut cursor: Option<String> = None;
+        for _ in 0..3 {
+            let mut params = json!({});
+            if let Some(cursor) = &cursor {
+                params["cursor"] = json!(cursor);
+            }
+            let page = self
+                .sync_call(plugin, "sync.list", params, request_id)
+                .await?;
+            for item in page["items"].as_array().into_iter().flatten() {
+                if let Some(key) = item["key"].as_str() {
+                    remote_keys.push(key.to_string());
+                }
+            }
+            cursor = page["next"].as_str().map(String::from);
+            if cursor.is_none() {
+                break;
+            }
+        }
+        remote_keys.retain(|key| key != crate::sync::ENCRYPTION_KEY);
+        remote_keys.sort();
+        remote_keys.dedup();
+        let mut rewrites: Vec<(String, Value)> = Vec::new();
+        for chunk in remote_keys.chunks(crate::sync::BATCH) {
+            let result = self
+                .sync_call(plugin, "sync.get", json!({ "keys": chunk }), request_id)
+                .await?;
+            for raw in result["records"].as_array().into_iter().flatten() {
+                let old_name = raw["key"].as_str().unwrap_or_default();
+                // Undecryptable leftovers stay untouched; they never block the rotation.
+                let Some(payload) = crate::sync::unseal(previous_key, old_name, &raw["value"]) else {
+                    continue;
+                };
+                rewrites.push((
+                    old_name.to_string(),
+                    json!({
+                        "key": crate::sync::opaque_key(new_key, &payload.key),
+                        "updatedAt": raw["updatedAt"],
+                        "deviceId": raw["deviceId"],
+                        "value": crate::sync::seal(new_key, &payload.key, &payload)?,
+                    }),
+                ));
+            }
+        }
+        for chunk in rewrites.chunks(crate::sync::BATCH) {
+            let records = chunk
+                .iter()
+                .map(|(_, record)| record.clone())
+                .collect::<Vec<_>>();
+            let result = self
+                .sync_call(plugin, "sync.put", json!({ "records": records }), request_id)
+                .await?;
+            if result["ignored"]
+                .as_array()
+                .is_some_and(|ignored| !ignored.is_empty())
+            {
+                return Err(PluginError::new(
+                    "UPSTREAM_ERROR",
+                    "远端拒绝重写部分记录，旧口令保持不变",
+                ));
+            }
+        }
+        // Commit locally before the remote check changes so a failure here rolls straight back.
+        self.sync.store_secret(new_key, new_salt, new_iterations)?;
+        let encryption = self.sync.encryption()?;
+        let check_record = json!({
+            "key": crate::sync::ENCRYPTION_KEY,
+            "updatedAt": now(),
+            "deviceId": state.device_id,
+            "value": encryption,
+        });
+        if let Err(error) = self
+            .sync_call(
+                plugin,
+                "sync.put",
+                json!({ "records": [check_record] }),
+                request_id,
+            )
+            .await
+        {
+            // The remote still holds the old check record; restore the old local secret.
+            self.sync
+                .store_secret(previous_key, previous_salt, previous_iterations)?;
+            return Err(error);
+        }
+        // Old key names are unreadable for everyone now; cleaning them up stays best effort.
+        let names = rewrites
+            .iter()
+            .filter_map(|(_, record)| record["key"].as_str().map(String::from))
+            .collect::<BTreeSet<_>>();
+        let leftovers = rewrites
+            .iter()
+            .map(|(old_name, _)| old_name.clone())
+            .filter(|old_name| !names.contains(old_name))
+            .collect::<Vec<_>>();
+        let _ = self.sync_transport_delete(&leftovers).await;
+        Ok(())
     }
     pub async fn sync_run(
         &self,
@@ -1116,6 +1269,16 @@ impl PluginManager {
         transport.validate()?;
         let dav = crate::sync_transport::WebDav::new(self.builtin_network.clone(), transport);
         Ok(dav.test(&tokio_util::sync::CancellationToken::new()).await)
+    }
+    // Old key names stay behind after a rotation; the built-in transport can clean them up.
+    async fn sync_transport_delete(&self, keys: &[String]) -> Result<()> {
+        let transport = self.transport();
+        if !transport.builtin() || keys.is_empty() {
+            return Ok(());
+        }
+        crate::sync_transport::WebDav::new(self.builtin_network.clone(), transport)
+            .delete(keys, &tokio_util::sync::CancellationToken::new())
+            .await
     }
     async fn sync_call(
         &self,
@@ -1309,11 +1472,14 @@ impl PluginManager {
         }
         let mut cache = state.cache.clone();
         let mut local = Vec::new();
-        if state.scope.library {
-            local.extend(crate::sync::library_records(
-                &self.library.snapshot()?,
-                &state.device_id,
-            )?);
+        if state.scope.any_library() {
+            for record in
+                crate::sync::library_records(&self.library.snapshot()?, &state.device_id)?
+            {
+                if state.scope.allows(crate::sync::kind(&record.key)) {
+                    local.push(record);
+                }
+            }
         }
         if state.scope.prefs {
             for (name, value) in &prefs {
@@ -1453,7 +1619,9 @@ impl PluginManager {
                 _ => wanted.push(opaque.clone()),
             }
         }
-        wanted.truncate(crate::sync::round_limit());
+        let (share, leftover) = crate::sync::round_cap(wanted.len());
+        run.remaining += leftover;
+        wanted.truncate(share);
         let mut remote_seen: BTreeMap<String, crate::sync::Record> = BTreeMap::new();
         let mut remote_records = Vec::new();
         for chunk in wanted.chunks(crate::sync::BATCH) {
@@ -1512,7 +1680,9 @@ impl PluginManager {
                     outgoing.push(record.clone());
                 }
             }
-            outgoing.truncate(crate::sync::round_limit());
+            let (share, leftover) = crate::sync::round_cap(outgoing.len());
+            run.remaining += leftover;
+            outgoing.truncate(share);
             for (logical, updated) in self
                 .sync_push(&plugin, &key, &outgoing, request_id, &mut run)
                 .await?
@@ -1691,8 +1861,12 @@ impl PluginManager {
         run: &mut SyncRun,
         current: &BTreeMap<String, Value>,
     ) -> Result<Vec<Value>> {
-        if state.scope.library {
-            self.library.replace(crate::sync::library_data(records)?)?;
+        if state.scope.any_library() {
+            // Disabled record kinds keep their local values instead of being wiped.
+            let mut data = self.library.snapshot()?;
+            let merged = crate::sync::library_data(records)?;
+            crate::sync::apply_library(&mut data, &merged, &state.scope)?;
+            self.library.replace(data)?;
         }
         let mut installed = Vec::new();
         for plugin in self.sync_plugin_list().await {
