@@ -1,7 +1,7 @@
 export const meta = {
   id: "sync-webdav",
   name: "WebDAV 同步",
-  version: "1.0.0",
+  version: "1.1.0",
   protocol: 1,
   kind: "sync",
   // 自建 NAS 常见 http 部署；能用 https 就不要用 http，凭据在 http 下是明文。
