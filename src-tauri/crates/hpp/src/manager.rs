@@ -961,7 +961,7 @@ impl PluginManager {
             "transport": self.sync_transport.lock().ok().map(|transport| transport.public()).unwrap_or(Value::Null),
         })
     }
-    async fn sync_methods(&self, id: &str) -> Result<Vec<String>> {
+    async fn sync_methods(&self, _id: &str) -> Result<Vec<String>> {
         if self.transport().builtin() {
             return Ok(["sync.list", "sync.get", "sync.put", "sync.begin", "sync.end"]
                 .iter()
