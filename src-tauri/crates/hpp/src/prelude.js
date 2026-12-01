@@ -138,7 +138,7 @@
     scopes.delete(owner);
   }
   function errorValue(e){return e instanceof PluginError?{code:e.code,message:e.message,retryable:e.retryable,retryAfterSec:e.retryAfterSec,details:e.details}:{code:"INTERNAL",message:"插件执行失败",details:{message:String(e?.stack||e)}};}
-  const methods={media:["getDetail","resolvePlayback","listEpisodes","matchUrl"],live:["getGroups","listChannels","resolve","getProgrammes"],articles:["list","getDetail"],resolver:["resolve"],search:["search","getFilters","suggest","trending"],home:["getSections","listSection"],catalog:["getCategories","list","getFilters"],feed:["list"],endpoints:["list"],auth:["getMethods","submit","getProfile","logout"],ui:["getActions","submit"],library:["listMedia","listFolders","listFollowing"],progress:["report"],updates:["check"],comments:["list","send","like"],interact:["like","favorite","follow"],sync:["list","get","put"]};
+  const methods={media:["getDetail","resolvePlayback","listEpisodes","matchUrl"],live:["getGroups","listChannels","resolve","getProgrammes"],articles:["list","getDetail"],resolver:["resolve"],search:["search","getFilters","suggest","trending"],home:["getSections","listSection"],catalog:["getCategories","list","getFilters"],feed:["list"],endpoints:["list"],auth:["getMethods","submit","getProfile","logout"],ui:["getActions","submit"],library:["listMedia","listFolders","listFollowing"],progress:["report"],updates:["check"],comments:["list","send","like"],interact:["like","favorite","follow"]};
   const api={
     promiseHook(kind,p,parent){
       if(kind===0){const owner=current||promiseScopes.get(parent);if(owner)promiseScopes.set(p,owner);}

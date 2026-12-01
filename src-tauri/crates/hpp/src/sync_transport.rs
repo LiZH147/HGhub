@@ -49,10 +49,13 @@ impl Default for Transport {
 
 impl Transport {
     pub fn load(path: &Path) -> Self {
-        std::fs::read(path)
+        let mut transport = std::fs::read(path)
             .ok()
-            .and_then(|raw| serde_json::from_slice(&raw).ok())
-            .unwrap_or_default()
+            .and_then(|raw| serde_json::from_slice::<Self>(&raw).ok())
+            .unwrap_or_default();
+        // Plugin transport was removed; old state files normalise to the built-in one.
+        transport.kind = default_kind();
+        transport
     }
 
     pub fn save(&self, path: &Path) -> Result<()> {

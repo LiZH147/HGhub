@@ -1001,9 +1001,6 @@ impl Sync {
                 state.auto_interval_min = minutes;
             }
             if let Some(enabled) = config.enabled {
-                if enabled && state.plugin_id.is_none() {
-                    return Err(PluginError::invalid("请先选择同步插件"));
-                }
                 state.enabled = enabled;
             }
         }

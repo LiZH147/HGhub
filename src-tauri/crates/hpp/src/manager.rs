@@ -194,7 +194,7 @@ impl PluginManager {
         std::fs::create_dir_all(root.join("sync"))?;
         let sync_transport = crate::sync_transport::Transport::load(&transport_path);
         let builtin_meta = Meta::parse(json!({
-            "id": "builtin-sync", "name": "内置同步", "version": "1.0.0", "protocol": 1, "kind": "sync"
+            "id": "builtin-sync", "name": "内置同步", "version": "1.0.0", "protocol": 1, "allowInsecureHttp": true
         }))?;
         let builtin_network = Arc::new(Network::new(
             builtin_meta,
@@ -950,7 +950,6 @@ impl PluginManager {
             "deviceId": state.device_id,
             "deviceLabel": state.device_label,
             "enabled": state.enabled,
-            "pluginId": state.plugin_id,
             "scope": state.scope,
             "autoIntervalMin": state.auto_interval_min,
             "lastSyncAt": state.last_sync_at,
@@ -969,23 +968,9 @@ impl PluginManager {
                 .map(|method| method.to_string())
                 .collect());
         }
-        let plugin = self.get(id).await?;
-        let mut plugin = plugin.lock().await;
-        let full = plugin.worker.is_none();
-        let worker = self.initialize(&mut plugin, full).await?;
-        Ok(worker.methods.clone())
+        Err(PluginError::new("UNSUPPORTED", "同步只支持内置 WebDAV"))
     }
     pub async fn sync_configure(&self, config: crate::sync::Config) -> Result<Value> {
-        if let Some(Some(id)) = &config.plugin_id {
-            let kind = {
-                let plugin = self.get(id).await?;
-                let plugin = plugin.lock().await;
-                plugin.entry.meta.kind.clone()
-            };
-            if kind != "sync" {
-                return Err(PluginError::invalid("只能选择同步插件"));
-            }
-        }
         self.sync.configure(config)?;
         Ok(self.sync_state().await)
     }
@@ -998,14 +983,8 @@ impl PluginManager {
         let state = self.sync.state();
         let extant = self.sync.secret();
         let request_id = uuid::Uuid::new_v4().to_string();
-        let plugin = if self.transport().builtin() {
-            String::new()
-        } else {
-            state
-                .plugin_id
-                .clone()
-                .ok_or_else(|| PluginError::new("UNSUPPORTED", "未选择同步插件"))?
-        };
+        let _ = &state;
+        let plugin = String::new();
         let encryption = self
             .sync_remote_encryption(&plugin, &request_id)
             .await?;
@@ -1316,8 +1295,8 @@ impl PluginManager {
     pub fn sync_transport_set(&self, patch: &Value) -> Result<Value> {
         let mut transport = self.transport();
         if let Some(kind) = patch["kind"].as_str() {
-            if !matches!(kind, "builtin-webdav" | "plugin") {
-                return Err(PluginError::invalid("未知的存储位置"));
+            if kind != "builtin-webdav" {
+                return Err(PluginError::invalid("同步只支持内置 WebDAV"));
             }
             transport.kind = kind.into();
         }
@@ -1367,12 +1346,8 @@ impl PluginManager {
         params: Value,
         request_id: &str,
     ) -> Result<Value> {
-        let transport = self.transport();
-        if transport.builtin() {
-            return self.sync_builtin(transport, method, &params).await;
-        }
-        self.call(id, method, params, format!("{request_id}:{method}"))
-            .await
+        let _ = (id, request_id);
+        self.sync_builtin(self.transport(), method, &params).await
     }
     async fn sync_builtin(
         &self,
@@ -1434,15 +1409,8 @@ impl PluginManager {
         if !state.enabled {
             return Err(PluginError::new("UNSUPPORTED", "同步未启用"));
         }
-        let builtin = self.transport().builtin();
-        let plugin = if builtin {
-            String::new()
-        } else {
-            state
-                .plugin_id
-                .clone()
-                .ok_or_else(|| PluginError::new("UNSUPPORTED", "未选择同步插件"))?
-        };
+        let _ = &state;
+        let plugin = String::new();
         if self.sync.secret().is_none() {
             return Err(PluginError::new("AUTH_REQUIRED", "请先设置同步口令"));
         }

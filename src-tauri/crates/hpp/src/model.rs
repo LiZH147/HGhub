@@ -106,8 +106,6 @@ impl Meta {
         let valid_kind = match m.kind.as_str() {
             "source" => true,
             "resolver" => !m.matches.is_empty(),
-            // A sync plugin serves records only: no content matching, never a source.
-            "sync" => m.matches.is_empty(),
             _ => false,
         };
         if !valid_kind {
