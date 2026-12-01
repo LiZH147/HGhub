@@ -35,14 +35,15 @@ export default function (hg) {
 
   const encode = parts => parts.map(p => encodeURIComponent(p)).join("/");
 
-  const pathOf = (cfg, parts) => cfg.base + "/" + encode([...cfg.segments, ...parts]);
+  // 集合类请求（MKCOL/PROPFIND）必须以 "/" 结尾，坚果云对无斜杠的集合路径返回 409。
+  const pathOf = (cfg, parts, slash) => cfg.base + "/" + encode([...cfg.segments, ...parts]) + (slash ? "/" : "");
 
-  const call = async (cfg, { method, parts, body, contentType, depth }) => {
+  const call = async (cfg, { method, parts, body, contentType, depth, slash }) => {
     const headers = { Authorization: cfg.auth };
     if (depth) headers.Depth = depth;
     if (contentType) headers["Content-Type"] = contentType;
     const res = await hg.http.fetch({
-      url: pathOf(cfg, parts),
+      url: pathOf(cfg, parts, slash),
       method,
       headers,
       body,
@@ -58,7 +59,7 @@ export default function (hg) {
   };
 
   const mkcol = async (cfg, parts) => {
-    const res = await call(cfg, { method: "MKCOL", parts });
+    const res = await call(cfg, { method: "MKCOL", parts, slash: true });
     if (![200, 201, 204, 301, 302, 405].includes(res.status)) {
       throw new hg.PluginError("UPSTREAM_ERROR", "无法创建 WebDAV 目录（HTTP " + res.status + "）");
     }
