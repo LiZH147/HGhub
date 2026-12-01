@@ -1,7 +1,7 @@
 # 写一个同步插件
 
 多端同步由宿主完成，插件只负责把记录存到远端。（协议细节见[能力模块 §18](../plugin-protocol/06-capabilities.md#18-sync同步插件)。）
-两个参考实现：[examples/plugin-sync-webdav.js](https://github.com/Minireel/HGhub/blob/main/examples/plugin-sync-webdav.js)（WebDAV，含坚果云用法）与 [examples/plugin-sync-http.js](https://github.com/Minireel/HGhub/blob/main/examples/plugin-sync-http.js)（自建 REST 服务，带可选加锁）。
+**同步现在是内置功能**：设置 → 同步 里直接把记录存到自己的 WebDAV（坚果云、Nextcloud、群晖都行），不需要装插件。插件通道仍然保留，供自建服务或对象存储使用——参考实现见 [examples/plugin-sync-webdav.js](https://github.com/Minireel/HGhub/blob/main/examples/plugin-sync-webdav.js)（WebDAV）、[examples/plugin-sync-http.js](https://github.com/Minireel/HGhub/blob/main/examples/plugin-sync-http.js)（自建 REST）与 [examples/plugin-sync-s3.js](https://github.com/Minireel/HGhub/blob/main/examples/plugin-sync-s3.js)（S3 兼容）。
 本地回归：`pnpm test:sync-plugins`（用 `tests/webdav-fixture.mjs`、`tests/sync-http-fixture.mjs` 两个参考服务跑通 list/get/put、缺失键、错凭据与锁冲突）。
 
 ## 分工

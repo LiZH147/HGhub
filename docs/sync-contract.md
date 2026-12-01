@@ -205,3 +205,48 @@ interface SyncState {
 - `mode` 省略时按 `full`（先拉后推）。`pull` 只拉不推。`reset.remote` / `overwrite.remote` 不收 `appPrefs`，按本机当前状态执行。
 - `SyncRunResult.applied.appPrefs` 只在偏好确有变化时出现；界面写回后派发 `hpp.sync.applied`。
 - 业务失败（网络、凭据、口令不符）一律 `ok: false` + `error`，不抛异常；只有参数非法才抛 `INVALID_ARGUMENT`。
+
+## 13 内置化（v3）：宿主直连存储
+
+同步不再依赖插件。宿主内置 WebDAV 传输，插件通道保留给自建/特殊后端。
+
+### 13.1 传输配置
+
+`sync/transport.json`（仅本机，含凭据，不参与同步）
+
+```json
+{ "kind": "builtin-webdav", "endpoint": "https://dav.jianguoyun.com/dav/", "root": "hghub-sync",
+  "user": "me@example.com", "password": "app-specific-password" }
+```
+
+- `kind`：`builtin-webdav`（默认）或 `plugin`（用 `state.pluginId` 指定的同步插件）。
+- 内置 WebDAV 与插件语义一致：`list` / `get` / `put` / `begin`-`end`（`v1/lock.json`，10 分钟过期）。
+- 内置请求走宿主既有网络层（同一 DNS 策略、代理、超时与限速），不新开绕过策略的客户端。
+- 凭据只落在本机 `transport.json`，不进入同步记录。
+
+### 13.2 `sync.state` 增量
+
+```ts
+transport: { kind: "builtin-webdav" | "plugin"; endpoint?: string; root?: string; user?: string; hasPassword: boolean; pluginId?: string }
+scope: { libraryEntry: boolean; progress: boolean; assoc: boolean; prefs: boolean; pluginSettings: boolean; installed: boolean }
+lastResult: { …; remaining?: number; complete?: boolean; conflicts?: { key: string; local: Json; remote: Json; at: number }[] }
+```
+
+- `scope` 由四个粗粒度改为六个按记录类型；旧 `library` 读入时展开为 `libraryEntry` + `progress` + `assoc`。
+- `remaining`/`complete`：单方向 2000 条上限未处理完时的余量与是否完成。
+- `conflicts`：仅 `pluginSettings` 出现“两端 5 分钟内都改过且值不同”时记录；未处理时保持 LWW 结果，同一冲突不重复报告。
+
+### 13.3 换口令与重加密
+
+`sync.passphrase.set` 增加可选 `current`：
+
+- 首次设置只给 `passphrase`。
+- 更换口令必须同时给 `current`：旧口令派生旧密钥 → 拉全量远端记录并解密 → 用新密钥重写同键 → 多余键写墓碑 → 更新 `secret.json` 与 `meta.encryption.check`。任一步失败回滚旧 `secret.json`，不留半新半旧远端。
+- 旧口令不对：`AUTH_INVALID`「当前同步口令不正确」。
+
+### 13.4 界面
+
+- 存储位置：内置 WebDAV（默认）/ 插件；内置时填地址、目录、用户名、应用密码，并提供“测试连接”。
+- 同步范围：六个开关。
+- 结果行：`complete` false 时提示“还有 n 条，继续同步”；有冲突时显示条数并逐条选择。
+- 换口令：要求“当前口令 + 新口令”，成功提示“远端已用新口令重写”。
