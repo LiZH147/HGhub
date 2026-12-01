@@ -76,7 +76,8 @@ export interface SyncScope { libraryEntry: boolean; progress: boolean; assoc: bo
 export type SyncTransportKind = "builtin-webdav" | "plugin";
 /** Where records live. Credentials stay local; the password is never returned. */
 export interface SyncTransport { kind: SyncTransportKind; endpoint?: string; root?: string; user?: string; hasPassword: boolean; pluginId?: string }
-export interface SyncConflict { key: string; local: Json; remote: Json; at: number }
+/** Two devices changed the same plugin setting within five minutes; the host keeps the LWW value until resolved. */
+export interface SyncConflict { key: string; pluginId: string; settingKey: string; local: Json; remote: Json; at: number }
 export interface SyncRecord { key: string; updatedAt: number; deviceId: string; deleted?: true; value?: Json }
 export interface SyncRunResult {
   ok: boolean; pushed: number; pulled: number; removed: number; ignored: number; at: number;
@@ -99,6 +100,7 @@ export interface SyncState {
   deviceId: string; deviceLabel: string; enabled: boolean; pluginId: string | null; scope: SyncScope;
   autoIntervalMin: number; lastSyncAt: number | null; lastResult: SyncRunResult | null;
   passphraseSet: boolean; pending: SyncPendingPlugin[]; history: SyncHistoryEntry[]; transport: SyncTransport;
+  conflicts: SyncConflict[];
 }
 export interface Plugin {
   media?: { getDetail: Method<{ id: string }, MediaDetail>; resolvePlayback: Method<PlaybackParams, PlaybackInfo>; listEpisodes?: Method<PageParams & { mediaId: string; playlistId: string }, Page<Episode>>; matchUrl?: Method<{ url: string }, { mediaId: string; episodeId?: string } | null> };

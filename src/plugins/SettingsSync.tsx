@@ -4,10 +4,11 @@ import { IChevR, IDownload, ILink, ILockF, IPhone, IRefresh, ITrash } from "../i
 import { Toggle } from "../components/ui";
 import { Notice } from "./BrowsePages";
 import { useHost } from "./HostContext";
-import type { SyncHistoryEntry, SyncScope, SyncTransport, SyncTransportKind } from "./protocol";
+import type { Json, SyncHistoryEntry, SyncScope, SyncTransport, SyncTransportKind } from "./protocol";
 import {
-  configureSync, consumeSyncFocus, formatSyncTime, loadSyncState, loadTransport, overwriteRemote, resetRemote, runSync,
-  saveTransport, setSyncPassphrase, subscribeSync, syncErrorMessage, syncFailureText, syncRemaining, syncSnapshot,
+  configureSync, consumeSyncFocus, formatSyncTime, loadSyncState, loadTransport, overwriteRemote, resetRemote,
+  resolveConflict, runSync, saveTransport, setSyncPassphrase, subscribeSync, syncErrorMessage, syncFailureText,
+  syncRemaining, syncSnapshot,
   syncStatusLine, testTransport, type SyncConfigureChanges, type SyncTransportDraft,
 } from "./syncClient";
 
@@ -21,6 +22,8 @@ const SCOPES: { key: keyof SyncScope; title: string; description: string }[] = [
 ];
 const INTERVALS: [number, string][] = [[0, "关闭"], [30, "30 分钟"], [60, "60 分钟"], [120, "120 分钟"]];
 const TRANSPORTS: [SyncTransportKind, string][] = [["builtin-webdav", "内置 WebDAV"], ["plugin", "插件"]];
+/** One-line rendering of a persisted setting value; long objects are truncated by CSS and shown in the title. */
+const showValue = (value: Json) => value === null ? "空" : typeof value === "boolean" ? (value ? "开" : "关") : typeof value === "string" ? value || "空" : JSON.stringify(value);
 
 export default function SettingsSync({ manage, manageImport }: { manage: () => void; manageImport: (location?: string) => void }) {
   const host = useHost(), group = useRef<HTMLDivElement>(null);
@@ -49,7 +52,7 @@ export default function SettingsSync({ manage, manageImport }: { manage: () => v
   const loaded = !!state, remaining = syncRemaining(state);
   const ready = !!state?.enabled && !!state?.passphraseSet && (builtin || !!state?.pluginId);
   const hint = !state ? "" : !state.passphraseSet ? "先设置同步口令" : builtin && !transport?.endpoint ? "先填写 WebDAV 地址" : !builtin && !state.pluginId ? "先选择同步插件" : !state.enabled ? "启用同步后可手动触发" : "";
-  const status = syncStatusLine(snapshot), history = state?.history ?? [];
+  const status = syncStatusLine(snapshot), history = state?.history ?? [], conflicts = state?.conflicts ?? [];
   const counts = (entry: SyncHistoryEntry) => [`推送 ${entry.pushed}`, `拉取 ${entry.pulled}`, ...(entry.removed ? [`删除 ${entry.removed}`] : []), ...(entry.ignored ? [`忽略 ${entry.ignored}`] : []), ...(entry.complete === false ? [`还有 ${entry.remaining ?? 0} 条未完成`] : [])].join(" · ");
   const connection = (): SyncTransportDraft => ({ kind: transport?.kind ?? "builtin-webdav", endpoint: draft.endpoint.trim(), root: draft.root.trim(), user: draft.user.trim(), ...(draft.password ? { password: draft.password } : {}) });
   const saveConnection = () => task("transport", async () => { adopt(await saveTransport(connection())); setNotice("已保存连接设置"); });
@@ -135,6 +138,15 @@ export default function SettingsSync({ manage, manageImport }: { manage: () => v
         <span className="flex-1 break-all">{entry.ok ? counts(entry) : entry.error ? `${syncFailureText(entry.error.code, entry.error.message)}（${entry.error.code}）` : "同步失败"}</span>
       </div>) : <p>还没有同步记录</p>}
     </div></details>
+    {!!conflicts.length && <div className="px-3.5 py-3"><div className="text-[12.5px] text-on">待处理冲突 {conflicts.length}</div><div className="mt-2 text-[11px] text-mut">
+      {conflicts.map(conflict => <div className="py-1.5" key={conflict.key}>
+        <div className="break-all">{host.plugins.find(plugin => plugin.meta.id === conflict.pluginId)?.meta.name || conflict.pluginId} · {conflict.settingKey}</div>
+        <div className="mt-1 flex items-center gap-3 text-[12px] text-primary">
+          <button className="pressable min-w-0 max-w-[44%] truncate text-left disabled:opacity-50" title={`本机：${showValue(conflict.local)}`} disabled={!!busy} onClick={() => void task("冲突", () => resolveConflict(conflict.key, "local"))}>本机：{showValue(conflict.local)}</button>
+          <button className="pressable min-w-0 max-w-[44%] truncate text-left disabled:opacity-50" title={`远端：${showValue(conflict.remote)}`} disabled={!!busy} onClick={() => void task("冲突", () => resolveConflict(conflict.key, "remote"))}>远端：{showValue(conflict.remote)}</button>
+        </div>
+      </div>)}
+    </div></div>}
   </Section>
   {error && <div className="mt-2 px-1"><Notice error={error}/></div>}
   {notice && <p role="status" className="mt-2 px-1 text-[11px] text-mut">{notice}</p>}

@@ -235,6 +235,7 @@ lastResult: { …; remaining?: number; complete?: boolean; conflicts?: { key: st
 - `scope` 由四个粗粒度改为六个按记录类型；旧 `library` 读入时展开为 `libraryEntry` + `progress` + `assoc`。
 - `remaining`/`complete`：单方向 2000 条上限未处理完时的余量与是否完成。
 - `conflicts`：仅 `pluginSettings` 出现“两端 5 分钟内都改过且值不同”时记录；未处理时保持 LWW 结果，同一冲突不重复报告。
+- 处理冲突：`sync.conflicts.resolve({ key, choice: "local" | "remote" })` → 返回 `SyncState`；选中值以当前时间写回并推送一次，未知 key 抛 `INVALID_ARGUMENT`。
 
 ### 13.3 换口令与重加密
 

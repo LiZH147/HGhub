@@ -6,6 +6,9 @@ export const meta = {
   protocol: 1,
   kind: "sync",
   description: "把插件存储当远端的内存同步，仅用于宿主同步测试",
+  settings: [
+    { key: "quality", type: "select", label: "画质", options: [{ value: "hd" }, { value: "sd" }] },
+  ],
 };
 
 const PREFIX = "remote:";

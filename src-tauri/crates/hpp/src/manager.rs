@@ -131,6 +131,7 @@ struct SyncDone {
     cache: Option<BTreeMap<String, crate::sync::Cached>>,
     pushed_at: Option<BTreeMap<String, u64>>,
     encryption_at: Option<u64>,
+    conflicts: Option<Vec<Value>>,
 }
 
 impl SyncMode {
@@ -957,6 +958,7 @@ impl PluginManager {
             "passphraseSet": self.sync.secret().is_some(),
             "pending": state.pending,
             "history": state.history,
+            "conflicts": state.conflicts,
             "transport": self.sync_transport.lock().ok().map(|transport| transport.public()).unwrap_or(Value::Null),
         })
     }
@@ -1183,6 +1185,79 @@ impl PluginManager {
         self.sync_finish(request_id, BTreeMap::new(), SyncMode::Overwrite)
             .await
     }
+    // Applying a chosen value goes through the normal round so every device converges on it.
+    pub async fn sync_conflicts_resolve(&self, key: &str, choice: &str) -> Result<Value> {
+        let state = self.sync.state();
+        let conflict = state
+            .conflicts
+            .iter()
+            .find(|conflict| conflict["key"] == json!(key))
+            .cloned()
+            .ok_or_else(|| PluginError::invalid("未知的同步冲突"))?;
+        let value = match choice {
+            "local" => conflict["local"].clone(),
+            "remote" => conflict["remote"].clone(),
+            _ => return Err(PluginError::invalid("choice 必须为 local 或 remote")),
+        };
+        let plugin_id = conflict["pluginId"].as_str().unwrap_or_default().to_string();
+        let setting_key = conflict["settingKey"].as_str().unwrap_or_default().to_string();
+        self.sync_set_setting(&plugin_id, &setting_key, &value)
+            .await?;
+        let mut cache = state.cache.clone();
+        cache.insert(
+            key.to_string(),
+            crate::sync::Cached {
+                value: Some(value),
+                updated_at: now(),
+                device_id: state.device_id.clone(),
+            },
+        );
+        self.sync.update_state(Some(cache), Some(key), None)?;
+        self.sync_finish(
+            uuid::Uuid::new_v4().to_string(),
+            BTreeMap::new(),
+            SyncMode::Full,
+        )
+        .await;
+        Ok(self.sync_state().await)
+    }
+    // Validation matches the sync apply path so a resolved value is always acceptable.
+    async fn sync_set_setting(&self, id: &str, key: &str, value: &Value) -> Result<()> {
+        let Some(plugin) = self.plugins.read().await.get(id).cloned() else {
+            return Err(PluginError::invalid("该插件未安装，无法应用冲突取值"));
+        };
+        let changed = {
+            let mut plugin = plugin.lock().await;
+            let setting = plugin
+                .entry
+                .meta
+                .settings
+                .iter()
+                .find(|setting| setting["key"] == json!(key))
+                .cloned()
+                .ok_or_else(|| PluginError::invalid("该插件已无此设置项"))?;
+            if setting["type"] == json!("password") {
+                return Err(PluginError::invalid("密码类设置不参与同步"));
+            }
+            model::validate_setting(&setting, value)?;
+            if plugin.entry.settings.get(key) == Some(value) {
+                false
+            } else {
+                plugin.entry.settings.insert(key.to_string(), value.clone());
+                if let Some(worker) = plugin.worker.take() {
+                    worker.stop();
+                }
+                self.sessions.release_plugin(id);
+                plugin.error = None;
+                plugin.revision = uuid::Uuid::new_v4().to_string();
+                true
+            }
+        };
+        if changed {
+            self.save().await?;
+        }
+        Ok(())
+    }
     pub async fn sync_forget(&self) -> Result<Value> {
         self.sync.reset()?;
         Ok(self.sync_state().await)
@@ -1196,7 +1271,7 @@ impl PluginManager {
     ) -> Value {
         let at = now();
         let done = self.sync_execute(&request_id, prefs, mode).await;
-        let (result, update) = match done {
+        let (mut result, update) = match done {
             Ok(done) => (
                 done.run.result(at, None),
                 crate::sync::Update {
@@ -1204,6 +1279,7 @@ impl PluginManager {
                     cache: done.cache,
                     pushed_at: done.pushed_at,
                     encryption_at: done.encryption_at,
+                    conflicts: done.conflicts,
                 },
             ),
             Err(error) => (
@@ -1214,6 +1290,10 @@ impl PluginManager {
                 crate::sync::Update::default(),
             ),
         };
+        // The reported conflicts mirror what sync.state exposes after this run.
+        if let Some(conflicts) = update.conflicts.as_ref().filter(|list| !list.is_empty()) {
+            result["conflicts"] = json!(conflicts);
+        }
         let mut state_result = result.clone();
         if let Some(object) = state_result.as_object_mut() {
             object.remove("applied");
@@ -1565,6 +1645,7 @@ impl PluginManager {
                 cache: Some(cache),
                 pushed_at: Some(pushed_at),
                 encryption_at,
+                conflicts: Some(Vec::new()),
             });
         }
         if mode == SyncMode::Overwrite {
@@ -1597,6 +1678,7 @@ impl PluginManager {
                 cache: Some(cache),
                 pushed_at: Some(pushed_at),
                 encryption_at,
+                conflicts: Some(Vec::new()),
             });
         }
         let mut known: BTreeMap<String, String> = BTreeMap::new();
@@ -1651,6 +1733,61 @@ impl PluginManager {
                 remote_seen.insert(opaque.to_string(), record.clone());
                 remote_records.push(record);
             }
+        }
+        // Plugin settings edited on both sides within a short window become an explicit
+        // conflict; everything else keeps ordinary last-write-wins.
+        let mut conflicts = state.conflicts.clone();
+        if state.scope.plugin_settings {
+            let mut detected = Vec::new();
+            let mut agreed = BTreeSet::new();
+            for remote in &remote_records {
+                if remote.deleted || crate::sync::kind(&remote.key) != crate::sync::Kind::PrefPlugin
+                {
+                    continue;
+                }
+                let Some(local_record) = local
+                    .iter()
+                    .find(|record| record.key == remote.key && !record.deleted)
+                else {
+                    continue;
+                };
+                if local_record.value == remote.value {
+                    agreed.insert(remote.key.clone());
+                    continue;
+                }
+                if local_record.device_id == remote.device_id
+                    || local_record.updated_at.abs_diff(remote.updated_at)
+                        >= crate::sync::CONFLICT_WINDOW_MS
+                {
+                    continue;
+                }
+                let Some([plugin_id, setting_key]) =
+                    serde_json::from_str::<[String; 2]>(
+                        remote.key.trim_start_matches("pref.plugin:"),
+                    )
+                    .ok()
+                else {
+                    continue;
+                };
+                detected.push(json!({
+                    "key": remote.key,
+                    "pluginId": plugin_id,
+                    "settingKey": setting_key,
+                    "local": local_record.value.clone().unwrap_or(Value::Null),
+                    "remote": remote.value.clone().unwrap_or(Value::Null),
+                    "at": at,
+                }));
+            }
+            for conflict in detected {
+                conflicts.retain(|existing| existing["key"] != conflict["key"]);
+                conflicts.push(conflict);
+            }
+            // Values that agree again need no attention.
+            conflicts.retain(|conflict| {
+                !conflict["key"]
+                    .as_str()
+                    .is_some_and(|key| agreed.contains(key))
+            });
         }
         let merged = crate::sync::merge(&local, &remote_records, &tombstones);
         run.pulled += merged.pulled;
@@ -1708,6 +1845,7 @@ impl PluginManager {
             cache: Some(cache),
             pushed_at: Some(pushed_at),
             encryption_at,
+            conflicts: Some(conflicts),
         })
     }
     async fn sync_logical_keys(

@@ -708,6 +708,163 @@ async fn passphrase_change_rolls_back_when_the_remote_check_write_fails() {
     assert_eq!(resumed["ok"], true, "{resumed}");
 }
 
+fn setting_logical() -> String {
+    format!(
+        "pref.plugin:{}",
+        serde_json::to_string(&json!(["fixture.sync", "quality"])).unwrap()
+    )
+}
+
+fn state_file(dir: &std::path::Path) -> Value {
+    serde_json::from_slice(&std::fs::read(dir.join("sync").join("state.json")).unwrap()).unwrap()
+}
+
+async fn conflicting_setting(host: &PluginManager, dir: &std::path::Path, value: Value, offset_ms: u64) {
+    let secret: sync::Secret =
+        serde_json::from_slice(&std::fs::read(dir.join("sync").join("secret.json")).unwrap())
+            .unwrap();
+    let key = secret.bytes().unwrap();
+    let logical = setting_logical();
+    let watermark = state_file(dir)["pushedAt"][&logical].as_u64().unwrap();
+    let payload = sync::Payload {
+        key: logical.clone(),
+        deleted: false,
+        value: Some(value),
+    };
+    let record = json!({
+        "key": sync::opaque_key(&key, &logical),
+        "updatedAt": watermark + offset_ms,
+        "deviceId": "peer",
+        "value": sync::seal(&key, &logical, &payload).unwrap(),
+    });
+    host.call(
+        "fixture.sync",
+        "sync.put",
+        json!({ "records": [record] }),
+        format!("setting-{offset_ms}"),
+    )
+    .await
+    .unwrap();
+}
+
+async fn remote_setting_value(host: &PluginManager, dir: &std::path::Path) -> Value {
+    let secret: sync::Secret =
+        serde_json::from_slice(&std::fs::read(dir.join("sync").join("secret.json")).unwrap())
+            .unwrap();
+    let logical = setting_logical();
+    let stored = remote_optional(host, &secret.bytes().unwrap(), &logical).await;
+    sync::unseal(
+        &secret.bytes().unwrap(),
+        stored["key"].as_str().unwrap_or_default(),
+        &stored["value"],
+    )
+    .and_then(|payload| payload.value)
+    .unwrap_or(Value::Null)
+}
+
+#[tokio::test]
+async fn near_simultaneous_plugin_settings_conflict_and_resolve() {
+    let (host, dir) = synced().await;
+    host.settings_set("fixture.sync".into(), "quality".into(), json!("hd"))
+        .await
+        .unwrap();
+    let first = host
+        .sync_run("conflict-1".into(), BTreeMap::new(), SyncMode::Full)
+        .await;
+    assert_eq!(first["ok"], true, "{first}");
+
+    // Another device changes the same setting one minute later.
+    conflicting_setting(&host, dir.path(), json!("sd"), 60_000).await;
+    let second = host
+        .sync_run("conflict-2".into(), BTreeMap::new(), SyncMode::Full)
+        .await;
+    assert_eq!(second["ok"], true, "{second}");
+    assert_eq!(second["pulled"], 1, "{second}");
+    let state = host.sync_state().await;
+    let conflicts = state["conflicts"].as_array().unwrap();
+    assert_eq!(conflicts.len(), 1);
+    assert_eq!(conflicts[0]["settingKey"], "quality");
+    assert_eq!(conflicts[0]["local"], "hd");
+    assert_eq!(conflicts[0]["remote"], "sd");
+    // Last-write-wins still applied the newer remote value locally.
+    assert_eq!(second["conflicts"].as_array().map(Vec::len), Some(1));
+
+    // Unknown keys are rejected outright.
+    assert_eq!(
+        host.sync_conflicts_resolve("pref.plugin:[\"x\",\"y\"]", "local")
+            .await
+            .unwrap_err()
+            .code,
+        "INVALID_ARGUMENT"
+    );
+
+    // Choosing the local side wins everywhere and clears the conflict.
+    let resolved = host
+        .sync_conflicts_resolve(&setting_logical(), "local")
+        .await
+        .unwrap();
+    assert_eq!(resolved["conflicts"].as_array().map(Vec::len), Some(0));
+    assert_eq!(
+        host.settings_get("fixture.sync").await.unwrap()["quality"],
+        "hd"
+    );
+    assert_eq!(
+        remote_setting_value(&host, dir.path()).await,
+        json!("hd")
+    );
+
+    // A second disagreement can be resolved towards the remote side instead.
+    conflicting_setting(&host, dir.path(), json!("sd"), 30_000).await;
+    let third = host
+        .sync_run("conflict-3".into(), BTreeMap::new(), SyncMode::Full)
+        .await;
+    assert_eq!(third["ok"], true, "{third}");
+    assert_eq!(
+        host.sync_state().await["conflicts"]
+            .as_array()
+            .map(Vec::len),
+        Some(1)
+    );
+    let resolved = host
+        .sync_conflicts_resolve(&setting_logical(), "remote")
+        .await
+        .unwrap();
+    assert_eq!(resolved["conflicts"].as_array().map(Vec::len), Some(0));
+    assert_eq!(
+        host.settings_get("fixture.sync").await.unwrap()["quality"],
+        "sd"
+    );
+    assert_eq!(
+        remote_setting_value(&host, dir.path()).await,
+        json!("sd")
+    );
+}
+
+#[tokio::test]
+async fn distant_plugin_settings_edits_stay_last_write_wins() {
+    let (host, dir) = synced().await;
+    host.settings_set("fixture.sync".into(), "quality".into(), json!("hd"))
+        .await
+        .unwrap();
+    let first = host
+        .sync_run("distant-1".into(), BTreeMap::new(), SyncMode::Full)
+        .await;
+    assert_eq!(first["ok"], true, "{first}");
+
+    conflicting_setting(&host, dir.path(), json!("sd"), 10 * 60 * 1000).await;
+    let second = host
+        .sync_run("distant-2".into(), BTreeMap::new(), SyncMode::Full)
+        .await;
+    assert_eq!(second["ok"], true, "{second}");
+    assert_eq!(second["pulled"], 1, "{second}");
+    assert_eq!(
+        host.sync_state().await["conflicts"]
+            .as_array()
+            .map(Vec::len),
+        Some(0)
+    );
+}
+
 #[test]
 fn round_cap_reports_leftovers_beyond_the_round_limit() {
     assert_eq!(sync::round_cap(10), (10, 0));

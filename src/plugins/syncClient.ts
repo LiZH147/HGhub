@@ -62,6 +62,16 @@ function applyState(next: SyncState) { state = next; scheduleInterval(); publish
 export function loadSyncState() { return pluginCommand<SyncState>("sync.state").then(applyState); }
 export function configureSync(changes: SyncConfigureChanges) { return pluginCommand<SyncState>("sync.configure", { ...changes }).then(applyState); }
 export function setSyncPassphrase(passphrase: string, current?: string) { return pluginCommand<SyncState>("sync.passphrase.set", current ? { passphrase, current } : { passphrase }).then(applyState); }
+/** The host runs a full sync inside this call, so it presents as a running sync and returns the refreshed state. */
+export async function resolveConflict(key: string, choice: "local" | "remote") {
+  if (running) throw new Error("同步仍在进行");
+  running = true; publish();
+  try {
+    const next = await pluginCommand<SyncState>("sync.conflicts.resolve", { key, choice });
+    applyState(next);
+    return next;
+  } finally { running = false; publish(); }
+}
 export function loadTransport() { return pluginCommand<SyncTransport>("sync.transport.get"); }
 export function saveTransport(draft: SyncTransportDraft) { return pluginCommand<SyncTransport>("sync.transport.set", { ...draft }); }
 /** Tests the stored configuration; callers save first so the test always covers what the user sees. */

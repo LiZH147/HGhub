@@ -772,9 +772,14 @@ pub struct State {
     /// Newest first, capped at 20 entries.
     #[serde(default, deserialize_with = "history_or_empty")]
     pub history: Vec<Value>,
+    /// Unresolved plugin-setting conflicts reported by earlier runs.
+    #[serde(default)]
+    pub conflicts: Vec<Value>,
 }
 
 const HISTORY_LIMIT: usize = 20;
+/// Two edits further apart than this are treated as ordinary last-write-wins history.
+pub const CONFLICT_WINDOW_MS: u64 = 5 * 60 * 1000;
 
 // A damaged history entry list must not break the whole state file.
 fn history_or_empty<'de, D: serde::Deserializer<'de>>(
@@ -809,6 +814,31 @@ pub struct Update {
     pub cache: Option<BTreeMap<String, Cached>>,
     pub pushed_at: Option<BTreeMap<String, u64>>,
     pub encryption_at: Option<u64>,
+    pub conflicts: Option<Vec<Value>>,
+}
+
+impl Sync {
+    /// Persist state changes made outside a synchronization round, such as a resolved conflict.
+    pub fn update_state(
+        &self,
+        cache: Option<BTreeMap<String, Cached>>,
+        drop_conflict: Option<&str>,
+        pushed_at_entry: Option<(String, u64)>,
+    ) -> Result<()> {
+        {
+            let mut state = self.state_guard()?;
+            if let Some(cache) = cache {
+                state.cache = cache;
+            }
+            if let Some(key) = drop_conflict {
+                state.conflicts.retain(|conflict| conflict["key"] != json!(key));
+            }
+            if let Some((key, at)) = pushed_at_entry {
+                state.pushed_at.insert(key, at);
+            }
+        }
+        self.save_state()
+    }
 }
 
 impl Default for State {
@@ -827,6 +857,7 @@ impl Default for State {
             pushed_at: BTreeMap::new(),
             encryption_at: None,
             history: Vec::new(),
+            conflicts: Vec::new(),
         }
     }
 }
@@ -1099,6 +1130,9 @@ impl Sync {
             }
             if let Some(encryption_at) = update.encryption_at {
                 state.encryption_at = Some(encryption_at);
+            }
+            if let Some(conflicts) = update.conflicts {
+                state.conflicts = conflicts;
             }
             state.history.insert(0, history_entry(result));
             state.history.truncate(HISTORY_LIMIT);
