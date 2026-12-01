@@ -71,6 +71,13 @@ const runWebDav = async () => {
     check('get reports missing', got.missing.length === 1);
     await api.put({ records: [record('meta.encryption', 3000)] });
     check('meta record round trip', (await api.get({ keys: ['meta.encryption'] })).records.length === 1);
+    check('lock hooks exist', typeof api.begin === 'function' && typeof api.end === 'function');
+    await api.begin({ deviceId: 'dev-a' });
+    const busy = await api.begin({ deviceId: 'dev-b' }).then(() => null, error => error);
+    check('second device blocked -> RATE_LIMITED', busy?.code === 'RATE_LIMITED', busy?.code);
+    await api.end();
+    await api.begin({ deviceId: 'dev-b' });
+    await api.end();
     settings.password = 'wrong';
     const failure = await api.list({}).then(() => null, error => error);
     check('wrong password -> AUTH_INVALID', failure?.code === 'AUTH_INVALID', failure?.code);

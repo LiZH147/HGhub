@@ -71,6 +71,9 @@ export default function (hg) {
   };
 
   const recordsDir = () => ["v1", "records"];
+  const lockFile = () => ["v1", "lock.json"];
+  // A lock older than this is treated as abandoned, so a crashed device cannot block the rest.
+  const LOCK_TTL = 10 * 60 * 1000;
   // Keys are hex digests or "meta.encryption"; pathOf encodes each segment once.
   const fileName = key => key + ".json";
 
@@ -92,6 +95,34 @@ export default function (hg) {
 
   return {
     sync: {
+      async begin({ deviceId }) {
+        const cfg = config();
+        const current = await call(cfg, { method: "GET", parts: lockFile() });
+        if (current.status === 200) {
+          let lock = null;
+          try { lock = JSON.parse(current.data); } catch { lock = null; }
+          const fresh = lock && typeof lock.at === "number" && Date.now() - lock.at < LOCK_TTL;
+          if (fresh && lock.deviceId !== deviceId) {
+            throw new hg.PluginError("RATE_LIMITED", "另一台设备正在同步，请稍后再试");
+          }
+        }
+        await ensureDirs(cfg);
+        const res = await call(cfg, {
+          method: "PUT",
+          parts: lockFile(),
+          body: JSON.stringify({ deviceId, at: Date.now() }),
+          contentType: "application/json",
+        });
+        if (res.status >= 300) throw new hg.PluginError("UPSTREAM_ERROR", "无法写入同步锁（HTTP " + res.status + "）");
+        return {};
+      },
+
+      async end() {
+        const cfg = config();
+        await call(cfg, { method: "DELETE", parts: lockFile() }).catch(() => {});
+        return {};
+      },
+
       async list() {
         const cfg = config();
         const res = await call(cfg, { method: "PROPFIND", parts: recordsDir(cfg), depth: "1" });
