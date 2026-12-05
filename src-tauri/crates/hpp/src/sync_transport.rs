@@ -260,47 +260,85 @@ impl WebDav {
     }
 
     pub async fn get(&self, keys: &[String], cancel: &CancellationToken) -> Result<Value> {
-        let mut records = Vec::new();
-        let mut missing = Vec::new();
-        for key in keys {
+        use futures_util::StreamExt;
+        // Records are fetched concurrently: a full sync would otherwise cost one round trip per key.
+        let results = futures_util::stream::iter(keys.iter().cloned().map(|key| async move {
             let mut parts = self.records();
             parts.push(format!("{key}{FILE_SUFFIX}"));
             let url = self.url(&parts, false);
-            let (status, body) = self.send(Method::GET, url, None, None, cancel).await?;
-            match status {
-                200 => match serde_json::from_slice::<Value>(&body) {
+            let result = self.send(Method::GET, url, None, None, cancel).await;
+            (key, result)
+        }))
+        .buffer_unordered(8)
+        .collect::<Vec<_>>()
+        .await;
+        let mut records = Vec::new();
+        let mut missing = Vec::new();
+        for (key, result) in results {
+            match result {
+                Ok((200, body)) => match serde_json::from_slice::<Value>(&body) {
                     Ok(record) if record["key"].as_str() == Some(key.as_str()) => records.push(record),
-                    _ => missing.push(key.clone()),
+                    _ => missing.push(key),
                 },
-                404 => missing.push(key.clone()),
-                other => {
+                Ok((404, _)) => missing.push(key),
+                Ok((other, _)) => {
                     return Err(PluginError::new(
                         "UPSTREAM_ERROR",
                         format!("读取同步记录失败（HTTP {other}）"),
                     ))
                 }
+                Err(error) => return Err(error),
             }
         }
         Ok(json!({ "records": records, "missing": missing }))
     }
 
     pub async fn put(&self, records: &[Value], cancel: &CancellationToken) -> Result<Value> {
-        self.ensure_dirs(cancel).await?;
+        use futures_util::StreamExt;
+        let mut pending: Vec<(String, Vec<u8>)> = records
+            .iter()
+            .filter_map(|record| {
+                let key = record["key"].as_str().filter(|key| !key.is_empty())?;
+                Some((key.to_string(), serde_json::to_vec(record).unwrap_or_default()))
+            })
+            .collect();
         let mut ignored = Vec::new();
-        for record in records {
-            let key = match record["key"].as_str() {
-                Some(key) if !key.is_empty() => key,
-                _ => continue,
-            };
-            let mut parts = self.records();
-            parts.push(format!("{key}{FILE_SUFFIX}"));
-            let url = self.url(&parts, false);
-            let body = serde_json::to_vec(record).unwrap_or_default();
-            match self.send(Method::PUT, url, None, Some(body), cancel).await {
-                Ok((status, _)) if status < 300 => {}
-                Ok((status, _)) => ignored.push(json!({ "key": key, "reason": format!("HTTP {status}") })),
-                Err(error) => ignored.push(json!({ "key": key, "reason": error.message })),
+        let mut retry = false;
+        for attempt in 0..2 {
+            if retry {
+                // The directory may not exist yet, and creating it costs three requests.
+                self.ensure_dirs(cancel).await?;
+                retry = false;
             }
+            let results = futures_util::stream::iter(pending.clone().into_iter().map(|(key, body)| async move {
+                let mut parts = self.records();
+                parts.push(format!("{key}{FILE_SUFFIX}"));
+                let url = self.url(&parts, false);
+                let result = self.send(Method::PUT, url, None, Some(body), cancel).await;
+                (key, result)
+            }))
+            .buffer_unordered(8)
+            .collect::<Vec<_>>()
+            .await;
+            pending.clear();
+            for (key, result) in results {
+                match result {
+                    Ok((status, _)) if status < 300 => {}
+                    Ok((status, body)) => {
+                        if matches!(status, 404 | 409) && attempt == 0 {
+                            retry = true;
+                        }
+                        let _ = body;
+                        ignored.push(json!({ "key": key, "reason": format!("HTTP {status}") }));
+                    }
+                    Err(error) => ignored.push(json!({ "key": key, "reason": error.message })),
+                }
+            }
+            if !retry {
+                break;
+            }
+            // Retry only the failures that look like a missing collection.
+            ignored.retain(|entry| !matches!(entry["reason"].as_str(), Some(reason) if reason.ends_with("404") || reason.ends_with("409")));
         }
         Ok(if ignored.is_empty() { json!({}) } else { json!({ "ignored": ignored }) })
     }

@@ -67,7 +67,10 @@ export function HostProvider({ children }: { children: React.ReactNode }) {
   useEffect(() => {
     void reload(); void refreshLibrary().catch(e => setError(pluginError(e)));
     const changed = () => { clearMetadataCache(); void reload(); void refreshLibrary().catch(e => setError(pluginError(e))); };
-    window.addEventListener("hpp.changed", changed); return () => window.removeEventListener("hpp.changed", changed);
+    // A sync rewrites the local library behind the interface, so the pages must re-read it.
+    window.addEventListener("hpp.changed", changed);
+    window.addEventListener("hpp.sync.changed", changed);
+    return () => { window.removeEventListener("hpp.changed", changed); window.removeEventListener("hpp.sync.changed", changed); };
   }, [reload, refreshLibrary]);
   useEffect(() => onPluginAuthFailure(f => { clearMetadataCache(); if (!f.silent) setAuthPrompt(f); }), []);
   useEffect(() => onPluginAuthSuccess(id => { clearMetadataCache(); setAuthPrompt(old => old?.id === id ? null : old); }), []);
