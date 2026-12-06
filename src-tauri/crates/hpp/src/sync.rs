@@ -273,7 +273,7 @@ pub fn library_records(data: &Data, device: &str) -> Result<Vec<Record>> {
     for (key, entry) in &data.entries {
         let updated_at = entry["updatedAt"].as_u64().unwrap_or(0);
         let mut value = json!({
-            "item": entry["item"].clone(),
+            "item": lean_item(&entry["item"]),
             "favorite": entry["favorite"].as_bool().unwrap_or(false),
             "tracking": entry["tracking"].as_bool().unwrap_or(false),
             "updatedAt": updated_at,
@@ -1167,4 +1167,20 @@ impl Sync {
         Ok(())
     }
 
+}
+
+/// Only the fields a library card renders are synced; descriptions, people, trailers and
+/// stats stay on the device that already has them, which keeps each record small.
+fn lean_item(item: &Value) -> Value {
+    const KEEP: [&str; 9] = [
+        "id", "title", "type", "cover", "year", "status", "episodeCount", "durationSec", "badge",
+    ];
+    let Some(source) = item.as_object() else { return item.clone() };
+    let mut out = serde_json::Map::new();
+    for key in KEEP {
+        if let Some(value) = source.get(key) {
+            out.insert(key.into(), value.clone());
+        }
+    }
+    Value::Object(out)
 }

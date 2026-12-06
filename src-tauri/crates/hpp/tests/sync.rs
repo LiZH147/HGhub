@@ -543,7 +543,6 @@ fn seed_library(host: &PluginManager) {
         .unwrap();
 }
 
-#[ignore = "第二轮水位跳过待修：内置传输下仍会重新拉取"]
 #[tokio::test]
 async fn builtin_transport_pushes_ciphertext_then_resumes_incrementally() {
     let (server, endpoint) = dav::start().await;

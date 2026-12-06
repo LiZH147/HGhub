@@ -1771,15 +1771,18 @@ impl PluginManager {
                     continue;
                 }
                 let opaque = crate::sync::opaque_key(&key, &record.key);
+                // Nothing to compare against means the record was not pulled this round because the
+                // local watermark already covered it: only a newer local edit needs pushing. Never
+                // compare with the remote file mtime — the server clock is not the record clock.
                 let differs = match remote_seen.get(&opaque) {
                     Some(remote) => {
                         remote.value != record.value
                             || remote.deleted != record.deleted
                             || record.updated_at > remote.updated_at
                     }
-                    None => remote_index
-                        .get(&opaque)
-                        .is_none_or(|updated| *updated != record.updated_at),
+                    None => pushed_at
+                        .get(&record.key)
+                        .is_none_or(|sent| record.updated_at > *sent),
                 };
                 if differs {
                     outgoing.push(record.clone());
@@ -1792,7 +1795,8 @@ impl PluginManager {
                 .sync_push(&plugin, &key, &outgoing, request_id, &mut run)
                 .await?
             {
-                pushed_at.insert(logical, at.max(updated));
+                // The watermark must cover the server's mtime, which is taken after the upload.
+                pushed_at.insert(logical, crate::store::now().max(updated));
             }
             self.sync.trim_tombstones()?;
         }
