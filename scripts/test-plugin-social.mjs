@@ -60,6 +60,9 @@ export async function testPluginSocial({ page, dispatch, root, base, output, rep
   await playerPanel(page, '评论');
   await page.getByRole("button", { name: "更多评论", exact: true }).click();
   await page.getByText("分页评论二", { exact: true }).waitFor();
+  await page.getByRole("button", { name: "更多评论", exact: true }).click();
+  await page.getByText("分页评论三", { exact: true }).waitFor();
+  await page.getByRole("button", { name: "更多评论", exact: true }).waitFor({ state: "hidden" });
   const parent = page.locator("article.hpp-comment").filter({ has: page.getByText("<b>评论纯文本</b>", { exact: true }) });
   await parent.getByRole("button", { name: "点赞评论 · 0", exact: true }).click();
   await parent.getByRole("button", { name: "取消评论点赞 · 1", exact: true }).waitFor();

@@ -20,9 +20,11 @@ import "./plugins/shell.css";
 import "./plugins/legacy-adapter.css";
 import "./plugins/watch-experience.css";
 import "./plugins/refined-pages.css";
+import "./plugins/source-tags.css";
 import ImmersiveHome from "./plugins/ImmersiveHome";
 import { runBack } from "./back";
 import { addPluginListener, invoke } from "@tauri-apps/api/core";
+import { IHome, IHomeF, ISearch, IGrid, IGridF, IUser, IUserF } from "./icons";
 export default function App() { return <HostProvider><Application/></HostProvider>; }
 function Application() {
   const app=useStore(),host=useHost(),[collapsed,setCollapsed]=useState(false),top=app.stack[app.stack.length-1];
@@ -33,18 +35,20 @@ function Application() {
   const open=(pluginId:string,mediaId:string)=>app.push({kind:"media",pluginId,mediaId});
   useEffect(()=>{const fn=(e:KeyboardEvent)=>{
     const target=e.target as HTMLElement;
-    if(e.defaultPrevented||document.querySelector("dialog[open]")||target.closest("input,textarea,select,[contenteditable=true],[role=dialog]"))return;
+    if(e.defaultPrevented||e.isComposing||document.querySelector("dialog[open]")||target.closest("input,textarea,select,[contenteditable=true],[role=dialog]"))return;
     if(e.key==="Escape"){if(runBack(10)){e.preventDefault();return;}if(app.fs){e.preventDefault();app.setFs(false);return;}if(document.fullscreenElement){e.preventDefault();void document.exitFullscreen();return;}if(runBack()){e.preventDefault();return;}app.pop();}
+    else if(e.altKey||e.ctrlKey||e.metaKey)return;
     else if(e.key==="/"){e.preventDefault();app.setTab("search");}
     else if(!e.repeat&&["1","2","3","4"].includes(e.key))app.setTab((["home","search","category","profile"] as Tab[])[Number(e.key)-1]);
   };window.addEventListener("keydown",fn);return()=>window.removeEventListener("keydown",fn);},[app.pop,app.setTab,app.fs]);
-  return <div className={`absolute inset-0 flex flex-col bg-canvas win-root plat-${app.platform}`} data-card-columns={app.cardColumns || undefined} style={{...(isMobile?{"--sat":"max(env(safe-area-inset-top), 12px)","--sab":"max(env(safe-area-inset-bottom), 16px)"}:{}), ...(app.cardColumns?{"--hg-card-cols":app.cardColumns}:{})} as React.CSSProperties}>
+  const tabH = app.tabIcons ? 50 : 40;
+  return <div className={`absolute inset-0 flex flex-col bg-canvas win-root plat-${app.platform}`} data-card-columns={app.cardColumns || undefined} style={{...(isMobile?{"--sat":"max(env(safe-area-inset-top), 12px)","--sab":app.platform==="android"?"env(safe-area-inset-bottom)":"max(env(safe-area-inset-bottom), 16px)","--tabbar-h":`${tabH}px`}:{}), ...(app.cardColumns?{"--hg-card-cols":app.cardColumns}:{})} as React.CSSProperties}>
     {!isMobile&&!app.watching&&<DesktopTitleBar collapsed={collapsed} onToggle={()=>setCollapsed(v=>!v)}/>}
     <div className="relative flex-1 min-h-0 flex">{!isMobile&&!app.theater&&!app.watching&&<DesktopRail collapsed={collapsed}/>}<main className={`relative flex-1 min-w-0 overflow-hidden win-main ${app.watching?"is-watching-main":app.theater?"is-theater-main":""}`}>
-      <div className="absolute inset-0" inert={app.tab!=="home"||!!top} hidden={app.tab!=="home"||!!top} style={{bottom:isMobile&&!top&&!app.fs&&!app.clean&&!app.watching?"calc(40px + var(--sab, 0px))":0}}>
+      <div className="absolute inset-0" inert={app.tab!=="home"||!!top} hidden={app.tab!=="home"||!!top} style={{bottom:isMobile&&!top&&!app.fs&&!app.clean&&!app.watching?`calc(${tabH}px + var(--sab, 0px))`:0}}>
         <ImmersiveHome active={app.tab==="home"&&!top} open={open} manage={manage} settings={()=>app.push({kind:"settings"})}/>
       </div>
-      <div className="absolute inset-0" inert={!!top} hidden={app.tab==="home"} style={{bottom:isMobile&&!top?"calc(40px + var(--sab, 0px))":0}}>{app.tab!=="home"&&(!top||top.kind==="media")&&(app.tab==="category"?<PluginCategory open={open} manage={manage} openContent={(kind,pluginId)=>app.push({kind,pluginId})}/>:app.tab==="search"?<PluginSearch open={open} manage={manage}/>:<LibraryPage open={open} manage={manage} settings={()=>app.push({kind:"settings"})}/>)}</div>
+      <div className="absolute inset-0" inert={!!top} hidden={app.tab==="home"} style={{bottom:isMobile&&!top?`calc(${tabH}px + var(--sab, 0px))`:0}}>{app.tab!=="home"&&(!top||top.kind==="media")&&(app.tab==="category"?<PluginCategory open={open} manage={manage} openContent={(kind,pluginId)=>app.push({kind,pluginId})}/>:app.tab==="search"?<PluginSearch open={open} manage={manage}/>:<LibraryPage open={open} manage={manage} settings={()=>app.push({kind:"settings"})}/>)}</div>
       {app.stack.map((page,i)=><div key={page.key} className={`absolute inset-0 ${page.kind==="media"?"":"bg-bg"} ${i===app.stack.length-1?"z-30":i===app.stack.length-2&&top?.kind==="media"&&!app.watching?"pointer-events-none":"invisible pointer-events-none"}`}>
         {page.kind==="plugins"?<Plugins onBack={app.pop} focusId={page.focusId} importLocation={page.importLocation}/>:page.kind==="settings"?<ApplicationSettings onBack={app.pop}/>:page.kind==="section"?<SectionRoute {...page} open={open} onBack={app.pop}/>:page.kind==="media"?<MediaPage pluginId={page.pluginId} mediaId={page.mediaId} start={page.start} onBack={app.pop} manage={manage} active={i===app.stack.length-1} onSwitch={(pluginId,mediaId,start)=>app.replace({kind:"media",pluginId,mediaId,start})}/>:<ContentRoute page={page} active={i===app.stack.length-1}/>}
       </div>)}
@@ -75,18 +79,17 @@ function MediaPage({pluginId,mediaId,onBack,manage,active,start,onSwitch}: {plug
 }
 
 function TabBar() {
-  const { tab, setTab, theme } = useStore();
-  const items: { k: Tab; label: string }[] = [
-    { k: "home", label: "首页" },
-    { k: "search", label: "搜索" },
-    { k: "category", label: "分类" },
-    { k: "profile", label: "我的" },
+  const { tab, setTab, theme, tabIcons } = useStore();
+  const items: { k: Tab; label: string; Icon: typeof IHome; Filled: typeof IHomeF }[] = [
+    { k: "home", label: "首页", Icon: IHome, Filled: IHomeF },
+    { k: "search", label: "搜索", Icon: ISearch, Filled: ISearch },
+    { k: "category", label: "分类", Icon: IGrid, Filled: IGridF },
+    { k: "profile", label: "我的", Icon: IUser, Filled: IUserF },
   ];
-  /* 细瘦纯文字分栏：只有选中项高亮，没有指示点。
-     首页是沉浸视频 → 底栏压深色；搜索/分类/我的 是浅色内容页 →
-     浅色主题下底栏跟着换成浅色，深色主题保持深色。 */
+  /* 首页是沉浸视频 → 底栏压深色；浅色主题下非首页底栏换浅色，深色主题保持深色。 */
   const overVideo = tab === "home";
   const lightBar = !overVideo && theme === "light";
+  const height = tabIcons ? 50 : 40;
   return (
     <nav className="hg-tabbar absolute bottom-0 inset-x-0 z-30"
       style={{
@@ -95,18 +98,31 @@ function TabBar() {
         borderTop: lightBar ? "1px solid rgba(0,0,0,.08)" : overVideo ? "none" : "1px solid rgba(255,255,255,.07)",
         boxShadow: lightBar ? "0 -2px 14px rgba(0,0,0,.05)" : "none",
       }}>
-      <div className="h-[40px] flex items-center px-1">
-        {items.map(({ k, label }) => {
+      <div className="flex px-1" style={{ height }}>
+        {items.map(({ k, label, Icon, Filled }) => {
           const on = tab === k;
+          const color = lightBar
+            ? (on ? "var(--p-primary)" : "rgba(0,0,0,.45)")
+            : (on ? "#ffffff" : "rgba(255,255,255,.6)");
+          if (!tabIcons) {
+            return (
+              <button key={k} onClick={() => setTab(k)} className="flex-1 h-full flex items-center justify-center pressable">
+                <span className="text-[12.5px] leading-none transition-colors duration-200"
+                  style={{ fontWeight: on ? 700 : 400, color }}>
+                  {label}
+                </span>
+              </button>
+            );
+          }
           return (
-            <button key={k} onClick={() => setTab(k)} className="flex-1 h-full flex items-center justify-center pressable">
-              <span className="text-[12.5px] leading-none transition-colors duration-200"
-                style={{
-                  fontWeight: on ? 700 : 400,
-                  color: lightBar
-                    ? (on ? "var(--p-primary)" : "rgba(0,0,0,.45)")
-                    : (on ? "#ffffff" : "rgba(255,255,255,.6)"),
-                }}>
+            <button key={k} onClick={() => setTab(k)}
+              className="flex-1 h-full flex flex-col items-center justify-center gap-[3px] pressable"
+              aria-current={on ? "page" : undefined}>
+              <span className="transition-colors duration-200" style={{ color, lineHeight: 0 }}>
+                {on ? <Filled size={22} /> : <Icon size={22} strokeWidth={1.7} />}
+              </span>
+              <span className="text-[10px] leading-none transition-colors duration-200"
+                style={{ fontWeight: on ? 600 : 400, color }}>
                 {label}
               </span>
             </button>

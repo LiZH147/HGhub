@@ -17,7 +17,9 @@ export default function(hg) {
         await record("comments.list", args);
         if (args.target.episodeId === "ep:two") throw new hg.PluginError("UNSUPPORTED", "不支持此分集评论");
         if (args.target.kind === "replies") return { items: [row(args.cursor ? "reply-two" : "reply-one", args.cursor ? "分页回复二" : "分页回复一")], next: args.cursor ? null : "reply:next" };
-        return { items: [row(args.cursor ? "comment-two" : "comment-one", args.cursor ? "分页评论二" : "<b>评论纯文本</b>")], next: args.cursor ? null : "comment:next" };
+        if (args.cursor === "comment:last") return { items: [row("comment-three", "分页评论三")], next: "comment:next" };
+        if (args.cursor === "comment:next") return { items: [row("comment-two", "分页评论二")], next: "comment:last" };
+        return { items: [row("comment-one", "<b>评论纯文本</b>")], next: "comment:next" };
       },
       async send(args) {
         await signedIn();

@@ -171,6 +171,44 @@ pub(crate) fn configure(builder: reqwest::ClientBuilder, config: &Config) -> Res
     }
 }
 
+/// Extract hostnames of explicitly configured/system proxies so DNS SSRF checks on
+/// untrusted origin hosts do not block resolving a user-configured LAN proxy hostname.
+pub(crate) fn configured_proxy_hosts(config: &Config) -> std::collections::HashSet<String> {
+    let mut hosts = std::collections::HashSet::new();
+    let mut push_url = |raw: &str| {
+        if let Ok(u) = url::Url::parse(raw.trim()) {
+            if let Some(h) = u.host_str() {
+                hosts.insert(h.trim_matches(['[', ']']).to_ascii_lowercase());
+            }
+        }
+    };
+    match config.mode {
+        Mode::Off => {}
+        Mode::Custom => push_url(&config.url),
+        Mode::System => {
+            if let Ok(v) = std::env::var("HGHUB_PROXY") {
+                push_url(&v);
+            }
+            if let Some(v) = platform_proxy() {
+                push_url(&v);
+            }
+            for key in [
+                "HTTP_PROXY",
+                "HTTPS_PROXY",
+                "ALL_PROXY",
+                "http_proxy",
+                "https_proxy",
+                "all_proxy",
+            ] {
+                if let Ok(v) = std::env::var(key) {
+                    push_url(&v);
+                }
+            }
+        }
+    }
+    hosts
+}
+
 #[cfg(target_os = "android")]
 fn platform_proxy() -> Option<String> {
     // Android Wi-Fi fixed proxy. VPN/TUN routes are handled by the OS below sockets.

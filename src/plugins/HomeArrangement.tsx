@@ -2,10 +2,8 @@ import { useRef, type ReactNode } from "react";
 import { useHost } from "./HostContext";
 import type { InstalledPlugin } from "./client";
 
-export function movedBefore(ids: string[], id: string, target: string) {
-  if (id === target || !ids.includes(id) || !ids.includes(target)) return ids;
-  const result = ids.filter(value => value !== id); result.splice(result.indexOf(target), 0, id); return result;
-}
+import { movedBefore } from "./pluginOrder";
+export { movedBefore };
 export function ReorderList({ ids, label, name, render, change }: {
   ids: string[]; label: string; name: (id: string) => string; render?: (id: string) => ReactNode; change: (ids: string[]) => void;
 }) {

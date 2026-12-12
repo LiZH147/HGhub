@@ -3,15 +3,16 @@ import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
 import { join } from "node:path";
 
-export async function testPluginBrowsing({ page, dispatch, root, output, report, rail }) {
+export async function testPluginBrowsing({ page, dispatch, root, base, output, report, rail }) {
   const template = await readFile(join(root, "src-tauri/crates/hpp/tests/fixtures/browsing.js"), "utf8");
-  const ids = ["fixture.browse-a", "fixture.browse-b"], names = ["分页影院甲", "分页影院乙"];
+  const codeFor = (id, name) => template.replaceAll("__PLUGIN_ID__", id).replaceAll("__PLUGIN_NAME__", name).replaceAll("__FIXTURE_BASE__", base);
+  const ids = ["fixture.browse-a", "fixture.browse-b", "fixture.browse-c"], names = ["分页影院甲", "分页影院乙", "分页影院丙"];
   const call = async (id, actionId = "inspect") => {
     const r = await dispatch({ action: "call", params: { id, method: "ui.submit", args: { actionId, values: {} }, requestId: crypto.randomUUID() } });
     assert(r.ok, JSON.stringify(r)); return JSON.parse(r.value.message);
   };
   for (let i = 0; i < ids.length; i++) {
-    const result = await dispatch({ action: "import", params: { code: template.replaceAll("__PLUGIN_ID__", ids[i]).replaceAll("__PLUGIN_NAME__", names[i]) } });
+    const result = await dispatch({ action: "import", params: { code: codeFor(ids[i], names[i]) } });
     assert(result.ok && result.value.status === "ready", JSON.stringify(result));
   }
   await page.reload();
@@ -54,14 +55,109 @@ export async function testPluginBrowsing({ page, dispatch, root, output, report,
   assert.equal(await page.locator(".legacy-search-poster:visible").count(), 23);
   assert.equal(await page.getByRole("button", { name: /搜索slow/ }).count(), 0);
   await page.screenshot({ path: join(output, "browsing-pagination.png") });
-  await page.locator(".refined-scope-segments").getByRole("button", { name: "多个来源", exact: true }).click();
-  await page.locator(".hpp-scope").getByRole("checkbox", { name: names[1], exact: true }).check();
+  await page.locator(".refined-scope-segments").getByRole("button", { name: "综合", exact: true }).click();
+  const failureStatus = page.locator(".refined-search").getByRole("status");
+  await failureStatus.waitFor({ state: "attached" });
+  assert.equal(await failureStatus.textContent(), "");
   await search("partial");
-  await page.getByRole("button", { name: `${names[1]} · 0`, exact: true }).waitFor();
-  await page.getByRole("button", { name: `${names[1]} · 0`, exact: true }).click();
-  await page.getByRole("alert").filter({ hasText: "虚构单源搜索失败" }).waitFor();
-  await page.getByRole("button", { name: `${names[0]} · 18`, exact: true }).click();
-  await page.getByRole("button", { name: /搜索partial · 0/ }).waitFor();
+  const sourceTab = (name, count) => page.getByRole("button", { name: `${name} · ${count}`, exact: true });
+  const failureSummary = count => page.getByText(`${count} 个来源搜索失败`, { exact: true });
+  const notFound = page.getByText("上游返回 HTTP 404", { exact: true });
+  const timedOut = page.getByText("等待来源响应超时", { exact: true });
+  const retry = page.getByRole("button", { name: `重试 ${names[1]}`, exact: true });
+  const successfulResult = page.getByRole("button", { name: /分页影院甲 · 搜索partial · 0/ });
+
+  await successfulResult.waitFor();
+  await sourceTab(names[1], 0).waitFor();
+  await sourceTab(names[2], 0).waitFor();
+  assert.equal(await page.getByRole("alert").filter({ hasText: "上游返回 HTTP 404" }).count(), 0, "A failed source must not insert an alert into aggregate results");
+  await failureSummary(2).waitFor();
+  assert.equal(await failureStatus.textContent(), "有 2 个来源搜索失败");
+  const statusChanges = await failureStatus.evaluateHandle(node => {
+    const updates = [];
+    const observer = new MutationObserver(() => updates.push(node.textContent));
+    observer.observe(node, { childList: true, characterData: true, subtree: true });
+    return { observer, updates };
+  });
+  await notFound.waitFor({ state: "hidden" });
+  await failureSummary(2).click();
+  await notFound.waitFor();
+  await timedOut.waitFor();
+  await page.getByText("搜索失败：上游返回 HTTP 404", { exact: true }).waitFor();
+  await page.screenshot({ path: join(output, "search-source-failures.png") });
+  await failureSummary(2).click();
+
+  await sourceTab(names[0], 1).click();
+  await failureSummary(2).click();
+  await page.getByText("切换到「全部」查看其他失败来源。", { exact: true }).waitFor();
+  await notFound.waitFor({ state: "hidden" });
+  await timedOut.waitFor({ state: "hidden" });
+  await successfulResult.waitFor();
+  await sourceTab(names[1], 0).click();
+  await failureSummary(2).waitFor();
+  await notFound.waitFor();
+  await timedOut.waitFor({ state: "hidden" });
+  await retry.click();
+  await failureSummary(2).click();
+  await sourceTab(names[1], 0).waitFor();
+  await notFound.waitFor({ state: "hidden" });
+  assert.deepEqual(await statusChanges.evaluate(({ observer, updates }) => { observer.disconnect(); return updates; }), [],
+    "Switching tabs and repeating the same failure must not rewrite the live status");
+  await statusChanges.dispose();
+  await failureSummary(2).click();
+  await notFound.waitFor();
+  assert.equal(await notFound.count(), 1, "Repeated HTTP 404 must retain one diagnostic");
+  assert.equal(await page.getByRole("alert").filter({ hasText: "上游返回 HTTP 404" }).count(), 0);
+
+  await retry.click();
+  await page.getByRole("button", { name: /分页影院乙 · 搜索partial · 0/ }).waitFor();
+  await failureSummary(1).waitFor();
+  assert.equal(await failureStatus.textContent(), "有 1 个来源搜索失败");
+  await notFound.waitFor({ state: "hidden" });
+  await page.getByRole("button", { name: "全部", exact: true }).click();
+  await successfulResult.waitFor();
+  await failureSummary(1).waitFor();
+  await timedOut.waitFor();
+  for (const [i, expected] of [1, 3, 1].entries()) {
+    const calls = (await call(ids[i])).filter(c => c.method === "search.search" && c.args.query === "partial");
+    assert.equal(calls.length, expected, "Retry only calls the selected source");
+  }
+  await search("recovered");
+  await page.getByRole("button", { name: /分页影院甲 · 搜索recovered · 0/ }).waitFor();
+  await failureSummary(1).waitFor({ state: "hidden" });
+  await sourceTab(names[0], 18).click();
+  await scrollToBottom();
+  const paginationSummary = page.getByText("1 个来源加载下一页失败", { exact: true });
+  await paginationSummary.click();
+  assert.equal(await failureStatus.textContent(), "有 1 个来源加载下一页失败");
+  await page.getByText("加载下一页失败：虚构下一页失败", { exact: true }).waitFor();
+  await page.getByRole("button", { name: /分页影院甲 · 搜索recovered · 0/ }).waitFor();
+  await page.screenshot({ path: join(output, "search-pagination-failure.png") });
+  await page.getByRole("button", { name: `重试 ${names[0]}`, exact: true }).click();
+  await page.getByRole("button", { name: /分页影院甲 · 搜索recovered · 21/ }).waitFor();
+  await paginationSummary.waitFor({ state: "hidden" });
+  assert.equal(await failureStatus.textContent(), "");
+  const appended = (await call(ids[0])).filter(c => c.method === "search.search" && c.args.query === "recovered" && c.args.cursor);
+  assert.deepEqual(appended.map(c => c.args.cursor), ["opaque:second", "opaque:second"], "Pagination retries the failed cursor, not the entire search");
+
+  await search("mixed");
+  await page.getByRole("button", { name: /分页影院甲 · 搜索mixed · 0/ }).waitFor();
+  await failureSummary(1).waitFor();
+  await scrollToBottom();
+  const mixedSummary = page.getByText("1 个来源搜索失败 · 1 个来源加载下一页失败", { exact: true });
+  await mixedSummary.click();
+  assert.equal(await failureStatus.textContent(), "有 1 个来源搜索失败，1 个来源加载下一页失败");
+  await page.getByText("加载下一页失败：虚构下一页失败", { exact: true }).waitFor();
+  await timedOut.waitFor({ state: "hidden" });
+  await page.getByRole("button", { name: "全部", exact: true }).click();
+  await mixedSummary.waitFor();
+  await timedOut.waitFor();
+  await page.screenshot({ path: join(output, "search-mixed-failures.png") });
+  await page.getByRole("button", { name: `重试 ${names[0]}`, exact: true }).click();
+  await failureSummary(1).waitFor();
+  assert.equal(await failureStatus.textContent(), "有 1 个来源搜索失败");
+  await timedOut.waitFor();
+  report.passed.push("Aggregate search announces separate first-page and pagination failure counts in one disclosure, omits zero counts, and preserves results, per-source retry and tab filtering");
   await openRecommendations(page,names[0]);
   const alpha = page.getByLabel(`${names[0]}的推荐`, {exact:true});
   await alpha.getByRole("heading", {name:`分页推荐${names[0]}`,exact:true}).waitFor();
@@ -81,7 +177,7 @@ export async function testPluginBrowsing({ page, dispatch, root, output, report,
   await tabs.getByRole("button", { name: names[0], exact: true }).click();
   await page.getByRole("button", { name: /分页影院甲 · 分类默认 · 0/ }).waitFor();
   assert.equal((await call(ids[0])).filter(c => c.method === "catalog.getCategories").length, metadataCalls, "Fulfilled category metadata is cached for the plugin revision");
-  const revised = template.replaceAll("__PLUGIN_ID__", ids[0]).replaceAll("__PLUGIN_NAME__", names[0]).replace("分页短剧", "修订后的分类");
+  const revised = codeFor(ids[0], names[0]).replace("分页短剧", "修订后的分类");
   await page.evaluate(async code => { const { pluginCommand } = await import("/src/plugins/client.ts"); await pluginCommand("import", { code }); }, revised);
   await page.locator(".legacy-category-heading").filter({hasText:"修订后的分类"}).waitFor();
   assert((await call(ids[0])).filter(c => c.method === "catalog.getCategories").length > metadataCalls, "Same-version replacement invalidates category metadata");

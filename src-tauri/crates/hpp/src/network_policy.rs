@@ -158,7 +158,7 @@ pub fn parse_target_with_mode(raw: &str, strict: bool) -> Result<Url, String> {
     Ok(url)
 }
 
-fn check_ip(ip: IpAddr) -> Result<(), String> {
+pub(crate) fn check_ip(ip: IpAddr) -> Result<(), String> {
     if allowed_ip(ip) {
         Ok(())
     } else {
@@ -208,19 +208,30 @@ fn sort_ipv6_first(addrs: &mut [SocketAddr]) {
     addrs.sort_unstable_by_key(|addr| (addr.is_ipv4(), *addr));
 }
 
-pub async fn resolve_target(url: &Url, strict: bool) -> Result<Vec<SocketAddr>, String> {
-    let port = url.port_or_known_default().ok_or("目标端口无效")?;
-    let mut addrs = match url.host().ok_or("目标缺少主机名")? {
-        Host::Ipv4(ip) => vec![SocketAddr::new(ip.into(), port)],
-        Host::Ipv6(ip) => vec![SocketAddr::new(ip.into(), port)],
-        Host::Domain(host) => tokio::time::timeout(
+pub async fn resolve_host(host: &str, port: u16, strict: bool) -> Result<Vec<SocketAddr>, String> {
+    let mut addrs: Vec<SocketAddr> = if let Ok(ip) = host.parse::<IpAddr>() {
+        vec![SocketAddr::new(ip, port)]
+    } else {
+        tokio::time::timeout(
             Duration::from_secs(10),
             tokio::net::lookup_host((host, port)),
         )
         .await
         .map_err(|_| "DNS 解析超时")?
         .map_err(|_| "DNS 解析失败")?
-        .collect(),
+        .collect()
+    };
+    sort_ipv6_first(&mut addrs);
+    addrs.dedup();
+    validated_addresses(addrs, strict)
+}
+
+pub async fn resolve_target(url: &Url, strict: bool) -> Result<Vec<SocketAddr>, String> {
+    let port = url.port_or_known_default().ok_or("目标端口无效")?;
+    let mut addrs = match url.host().ok_or("目标缺少主机名")? {
+        Host::Ipv4(ip) => vec![SocketAddr::new(ip.into(), port)],
+        Host::Ipv6(ip) => vec![SocketAddr::new(ip.into(), port)],
+        Host::Domain(host) => return resolve_host(host, port, strict).await,
     };
     sort_ipv6_first(&mut addrs);
     addrs.dedup();

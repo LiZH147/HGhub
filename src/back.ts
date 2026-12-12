@@ -17,8 +17,11 @@ export function setBackHandler(h: Handler | null) {
 /** 返回 true 表示已被消费（不再退栈） */
 export function runBack(minPriority = -Infinity): boolean {
   try {
-    const top = [...layers].reverse().filter(entry => entry.priority >= minPriority).sort((a, b) => b.priority - a.priority)[0];
-    return top?.handle() || (minPriority <= 0 && handler ? handler() : false);
+    const ordered = [...layers].reverse().filter(entry => entry.priority >= minPriority).sort((a, b) => b.priority - a.priority);
+    for (const entry of ordered) {
+      if (entry.handle()) return true;
+    }
+    return minPriority <= 0 && handler ? handler() : false;
   } catch {
     return false;
   }

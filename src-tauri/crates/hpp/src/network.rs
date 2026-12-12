@@ -21,6 +21,7 @@ use tokio_util::sync::CancellationToken;
 use url::Url;
 
 mod api;
+pub(crate) mod pool;
 pub use api::Queue;
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -69,7 +70,6 @@ pub struct Network {
     inflight: Mutex<HashMap<String, Arc<api::Flight>>>,
     rate: Mutex<(f64, Instant)>,
     cache: Mutex<HashMap<String, CachedResponse>>,
-    clients: tokio::sync::Mutex<HashMap<String, (Instant, reqwest::Client)>>,
     pub cooldown: Arc<Mutex<HashMap<String, Instant>>>,
 }
 #[derive(Clone)]
@@ -117,7 +117,6 @@ impl Network {
             inflight: Default::default(),
             rate: Mutex::new((15.0, Instant::now())),
             cache: Mutex::new(HashMap::new()),
-            clients: Default::default(),
             cooldown,
         })
     }
@@ -395,51 +394,18 @@ impl Network {
             tokio::select! {_=cancel.cancelled()=>return Err(PluginError::cancelled()),_=tokio::time::sleep(Duration::from_millis(50))=>{}}
         }
     }
-    // A pool is bound to validated DNS answers and the effective network policy.
-    // Revalidate periodically; never reuse a pool across proxy/security changes.
-    async fn client(&self, target: &Url, cancel: &CancellationToken) -> Result<reqwest::Client> {
-        let strict = self.strict();
-        let key = format!(
-            "{}:{}:{}",
-            crate::proxy::generation(),
-            strict,
-            target.origin().ascii_serialization()
-        );
-        let mut pools = tokio::select! {
-            _ = cancel.cancelled() => return Err(PluginError::cancelled()),
-            guard = self.clients.lock() => guard,
-        };
-        pools.retain(|_, (created, _)| created.elapsed() < Duration::from_secs(60));
-        if let Some((_, client)) = pools.get(&key) {
-            return Ok(client.clone());
+    // Shared HTTP/2-capable client pool bound to proxy generation & security policy.
+    // Origin SSRF validation executes on every hop (including proxy routes) via cached DNS.
+    async fn client(
+        &self,
+        target: &Url,
+        cancel: &CancellationToken,
+    ) -> Result<(reqwest::Client, pool::ActiveOriginGuard)> {
+        if cancel.is_cancelled() {
+            return Err(PluginError::cancelled());
         }
-        let addrs = tokio::select! {
-            _ = cancel.cancelled() => return Err(PluginError::cancelled()),
-            value = network_policy::resolve_target(target, strict) => value.map_err(|e| PluginError::new("NETWORK", e))?,
-        };
-        let builder = reqwest::Client::builder()
-            .redirect(reqwest::redirect::Policy::none())
-            .referer(false)
-            .connect_timeout(Duration::from_secs(10))
-            .pool_idle_timeout(Duration::from_secs(45))
-            .pool_max_idle_per_host(6)
-            .user_agent("HGhub/HPP-dev")
-            .resolve_to_addrs(target.host_str().unwrap(), &addrs);
-        let client = crate::proxy::configure(builder, &crate::proxy::snapshot())
-            .map_err(|e| PluginError::new("NETWORK", e))?
-            .build()
-            .map_err(|_| PluginError::new("NETWORK", "无法创建 HTTP 客户端"))?;
-        if pools.len() >= 32 {
-            if let Some(oldest) = pools
-                .iter()
-                .min_by_key(|(_, (at, _))| *at)
-                .map(|(key, _)| key.clone())
-            {
-                pools.remove(&oldest);
-            }
-        }
-        pools.insert(key, (Instant::now(), client.clone()));
-        Ok(client)
+        let origin_guard = pool::validate_target(target, self.strict(), cancel).await?;
+        Ok((pool::shared_client(self.strict())?, origin_guard))
     }
     pub async fn request(
         &self,
@@ -696,9 +662,15 @@ impl Network {
                 )
                 .await?;
             let mut meta = json!({"status":resp.status.as_u16(),"ok":resp.status.is_success(),"url":resp.url.as_str(),"headers":{},"setCookies":[],"fromCache":false});
-            for (k, v) in &resp.headers {
-                if let Ok(s) = v.to_str() {
-                    meta["headers"][k.as_str()] = json!(s);
+            for k in resp.headers.keys() {
+                let values = resp
+                    .headers
+                    .get_all(k)
+                    .iter()
+                    .filter_map(|v| v.to_str().ok())
+                    .collect::<Vec<_>>();
+                if !values.is_empty() {
+                    meta["headers"][k.as_str()] = json!(values.join(", "));
                 }
             }
             meta["setCookies"] = json!(resp

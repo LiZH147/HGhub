@@ -4,21 +4,35 @@ import { platform } from "./environment";
 import type { SourceStart } from "./plugins/sourceMatching";
 export type Tab = "home" | "category" | "search" | "profile";
 export type Theme = "dark" | "light";
+export type ThemePref = Theme | "system";
 export type PageInput = { kind: "plugins"; focusId?: string; importLocation?: string } | { kind: "settings" } | { kind: "media"; pluginId: string; mediaId: string; start?: SourceStart } | { kind: "section"; pluginId: string; sectionId: string; title?: string } | { kind: "live"; pluginId: string } | { kind: "articles"; pluginId: string } | { kind: "article"; pluginId: string; articleId: string } | { kind: "feed"; pluginId: string } | { kind: "recommendations"; pluginId: string };
 export type Page = PageInput & { key: string };
 function read<T>(key: string, fallback: T): T { try { return JSON.parse(localStorage.getItem(key) || "null") ?? fallback; } catch { return fallback; } }
-const readTheme = (): Theme => read<string>("hpp.theme", "dark") === "light" ? "light" : "dark";
-const readStartPage = (): Tab => { const value = read<string>("hpp.startPage", "home"); return ["home", "search", "category", "profile"].includes(value) ? value as Tab : "home"; };
-const readCardColumns = () => { const value = read<number>("hpp.cardColumns", 0); return [4, 5, 6, 7, 8].includes(value) ? value : 0; };
-const readMuteOnStartup = () => read<boolean>("hpp.startMuted", true) !== false;
-const readVolume = () => { const value = read("hpp.volume", 0.7); return typeof value === "number" && Number.isFinite(value) ? Math.min(1, Math.max(0, value)) : 0.7; };
 function useApplication() {
-  const [theme, setTheme] = useState<Theme>(readTheme);
-  const [startPage, setStartPage] = useState<Tab>(readStartPage);
-  const [cardColumns, setCardColumns] = useState<number>(readCardColumns);
+  const [themePref, setThemePref] = useState<ThemePref>(() => { const v = read<string>("hpp.theme", "system"); return v === "light" || v === "dark" || v === "system" ? v : "system"; });
+  const [systemDark, setSystemDark] = useState(() => window.matchMedia("(prefers-color-scheme: dark)").matches);
+  useEffect(() => {
+    const mq = window.matchMedia("(prefers-color-scheme: dark)");
+    const onChange = (e: MediaQueryListEvent) => setSystemDark(e.matches);
+    mq.addEventListener("change", onChange);
+    return () => mq.removeEventListener("change", onChange);
+  }, []);
+  const theme: Theme = themePref === "system" ? (systemDark ? "dark" : "light") : themePref;
+  // A finished sync may have rewritten these preferences; re-read them once instead of reloading.
+  useEffect(() => {
+    const apply = () => {
+      const value = read<string>("hpp.theme", "system");
+      if (value === "light" || value === "dark" || value === "system") setThemePref(value);
+    };
+    window.addEventListener("hpp.sync.applied", apply);
+    return () => window.removeEventListener("hpp.sync.applied", apply);
+  }, []);
+  const [startPage, setStartPage] = useState<Tab>(() => { const value = read<string>("hpp.startPage", "home"); return ["home", "search", "category", "profile"].includes(value) ? value as Tab : "home"; });
+  const [cardColumns, setCardColumns] = useState<number>(() => { const value = read<number>("hpp.cardColumns", 0); return [4, 5, 6, 7, 8].includes(value) ? value : 0; });
+  const [tabIcons, setTabIcons] = useState(() => read<boolean>("hpp.tabIcons", false) === true);
   const [tab, setTabRaw] = useState<Tab>(startPage), [stack, setStack] = useState<Page[]>([]);
-  const [muteOnStartup, setMuteOnStartup] = useState(readMuteOnStartup);
-  const [volume, setVolume] = useState(readVolume);
+  const [muteOnStartup, setMuteOnStartup] = useState(() => read<boolean>("hpp.startMuted", true) !== false);
+  const [volume, setVolume] = useState(() => { const v = read("hpp.volume", 0.7); return typeof v === "number" && Number.isFinite(v) ? Math.min(1, Math.max(0, v)) : 0.7; });
   const [watching, setWatching] = useState(false);
   const [muted, setMuted] = useState(muteOnStartup);
   const [theater, setTheater] = useState(false), [fs, setFs] = useState(false), [clean, setClean] = useState(false);
@@ -26,25 +40,21 @@ function useApplication() {
   const [error, setError] = useState("");
   useEffect(() => {
     document.documentElement.classList.toggle("theme-light", theme === "light"); document.documentElement.style.colorScheme = theme;
-    try { localStorage.setItem("hpp.theme", JSON.stringify(theme)); localStorage.setItem("hpp.startMuted", JSON.stringify(muteOnStartup)); localStorage.setItem("hpp.volume", JSON.stringify(volume)); } catch { setError("无法保存应用偏好"); }
-  }, [theme, muteOnStartup, volume]);
+  }, [theme]);
   useEffect(() => {
-    try { localStorage.setItem("hpp.startPage", JSON.stringify(startPage)); localStorage.setItem("hpp.cardColumns", JSON.stringify(cardColumns)); }
+    try { localStorage.setItem("hpp.theme", JSON.stringify(themePref)); localStorage.setItem("hpp.startMuted", JSON.stringify(muteOnStartup)); localStorage.setItem("hpp.volume", JSON.stringify(volume)); } catch { setError("无法保存应用偏好"); }
+  }, [themePref, muteOnStartup, volume]);
+  useEffect(() => {
+    try { localStorage.setItem("hpp.startPage", JSON.stringify(startPage)); localStorage.setItem("hpp.cardColumns", JSON.stringify(cardColumns)); localStorage.setItem("hpp.tabIcons", JSON.stringify(tabIcons)); }
     catch { setError("无法保存应用偏好"); }
-  }, [startPage, cardColumns]);
-  // Preferences written back by a sync are already in localStorage; re-read the whitelisted keys once.
-  useEffect(() => {
-    const applied = () => { setTheme(readTheme()); setStartPage(readStartPage()); setCardColumns(readCardColumns()); setMuteOnStartup(readMuteOnStartup()); setVolume(readVolume()); };
-    window.addEventListener("hpp.sync.applied", applied);
-    return () => window.removeEventListener("hpp.sync.applied", applied);
-  }, []);
+  }, [startPage, cardColumns, tabIcons]);
   useEffect(() => { void invoke<{strict_security:boolean}>("app_boot").then(v => { setStrict(v.strict_security); setSecurityReady(true); }).catch(() => setError("无法读取网络设置")); }, []);
   const setStrictSecurity = useCallback(async (strict: boolean) => { setPending(true); try { setStrict(await invoke<boolean>("security_set", { strict })); } finally { setPending(false); } }, []);
   const setTab = useCallback((tab: Tab) => { setTabRaw(tab); setStack([]); }, []);
   const push = useCallback((p: PageInput) => setStack(old => [...old, { ...p, key: crypto.randomUUID() }]), []);
   const replace = useCallback((p: PageInput) => setStack(old => [...old.slice(0, -1), { ...p, key: crypto.randomUUID() }]), []);
   const pop = useCallback(() => setStack(old => old.slice(0, -1)), []);
-  return { watching, setWatching, platform, theme, setTheme, startPage, setStartPage, cardColumns, setCardColumns, tab, setTab, stack, push, replace, pop, muteOnStartup, setMuteOnStartup, volume, setVolume, muted, setMuted, theater, setTheater, fs, setFs, clean, setClean, strictSecurity, strictSecurityReady, securityPending, setStrictSecurity, error };
+  return { watching, setWatching, platform, theme, themePref, setTheme: setThemePref, startPage, setStartPage, cardColumns, setCardColumns, tabIcons, setTabIcons, tab, setTab, stack, push, replace, pop, muteOnStartup, setMuteOnStartup, volume, setVolume, muted, setMuted, theater, setTheater, fs, setFs, clean, setClean, strictSecurity, strictSecurityReady, securityPending, setStrictSecurity, error };
 }
 const Context = createContext<ReturnType<typeof useApplication>>(null!);
 export const useStore = () => useContext(Context);

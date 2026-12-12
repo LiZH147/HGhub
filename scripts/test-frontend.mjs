@@ -89,6 +89,10 @@ export async function testFrontend({ page, browser, dispatch, base, ui, root, ou
   await page.locator("form.hpp-search").getByRole("button",{name:"搜索",exact:true}).click();
   await page.waitForFunction(()=>document.querySelectorAll(".legacy-search-poster").length===2&&[...document.querySelectorAll(".legacy-search-poster img")].every(i=>i.naturalWidth>0));
   await page.screenshot({animations:"disabled",path:join(output,"restored-search-results.png")});
+  const firstPoster = page.locator(".legacy-search-poster").first();
+  const firstTitle = await firstPoster.locator(".clamp-2").innerText();
+  await firstPoster.locator("img").dispatchEvent("error");
+  await firstPoster.getByText(firstTitle.slice(0, 2), { exact: true }).waitFor();
   await page.getByRole("button",{name:"清除搜索",exact:true}).click();
   const history=page.getByRole("region",{name:"搜索历史"});
   await history.getByRole("button",{name:"城市",exact:true}).click();

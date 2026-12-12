@@ -400,6 +400,7 @@ input[type="range"].hg-range::-webkit-slider-thumb { -webkit-appearance: none; w
 }
 .player-speed-menu button:hover { background: rgba(255,255,255,.07); color: #fff; }
 .player-speed-menu button[aria-checked="true"] { color: var(--p-primary); }
+.player-speed-menu button:focus-visible { background: rgba(255,255,255,.09); color: #fff; outline: 2px solid var(--p-primary); outline-offset: -2px; }
 .player-volume { display: flex; align-items: center; }
 .player-volume-slider { width: 0; overflow: hidden; transition: width .2s ease; display: flex; align-items: center; }
 .player-volume:hover .player-volume-slider,
@@ -440,6 +441,14 @@ input[type="range"].hg-range::-webkit-slider-thumb { -webkit-appearance: none; w
 /* 进度条在淡出时仍保留命中区域，避免快速点击穿透到视频并触发暂停。
    仅激活播放页启用；其他隐藏按钮继续不接收点击。 */
 .player-root.is-idle .desktop-controls .desktop-seek.is-seekable { pointer-events: auto; }
+/* 旧引擎降级：不支持 :has() 时用 :focus-within 保活（现代引擎在下方 @supports 中关闭该兜底）。 */
+.player-root.is-idle .desktop-controls:focus-within { opacity: 1; pointer-events: auto; }
+
+/* 现代引擎：仅键盘可见焦点（:focus-visible）时保活，鼠标点击产生的焦点不会命中，避免控制条常驻。 */
+@supports selector(:has(:focus-visible)) {
+  .player-root.is-idle .desktop-controls:focus-within { opacity: 0; pointer-events: none; }
+  .player-root.is-idle .desktop-controls:has(:focus-visible) { opacity: 1; pointer-events: auto; }
+}
 
 /* —— 进度条 —— */
 .desktop-seek { position: relative; height: 19px; display: flex; align-items: center; cursor: pointer; }

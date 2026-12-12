@@ -93,7 +93,7 @@
     }
   }
   class TextEncoder { get encoding(){return "utf-8";} encode(s=""){return sync("codec.utf8Encode",{text:String(s)});} encodeInto(s,d){const b=this.encode(s);let n=Math.min(b.length,d.length);while(n&&n<b.length&&(b[n]&192)===128)n--;d.set(b.subarray(0,n));return {read:new TextDecoder().decode(b.subarray(0,n)).length,written:n};} }
-  class TextDecoder { constructor(label="utf-8"){this.encoding=label.toLowerCase();} decode(data=new Uint8Array()){return sync("codec.decodeText",{data:data instanceof Uint8Array?data:new Uint8Array(data.buffer||data),charset:this.encoding});} }
+  class TextDecoder { constructor(label="utf-8"){this.encoding=label.toLowerCase();} decode(data=new Uint8Array()){return sync("codec.decodeText",{data:data instanceof Uint8Array?data:ArrayBuffer.isView(data)?new Uint8Array(data.buffer,data.byteOffset,data.byteLength):new Uint8Array(data),charset:this.encoding});} }
   class URLSearchParams {
     constructor(value="", changed=()=>{}) {
       this._changed=changed;

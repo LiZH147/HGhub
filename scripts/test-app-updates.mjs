@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { mock } from 'node:test';
 import { build } from 'esbuild';
 import { readFileSync } from 'node:fs';
 
@@ -40,13 +41,33 @@ respond({}, 404);
 assert.equal(await checkAppUpdate('0.0.1', controller.signal), null);
 for (const [body, status, headers, pattern] of [
   [{}, 403, { 'x-ratelimit-remaining': '0' }, /次数已达上限/], [{}, 429, {}, /次数已达上限/],
-  [{}, 403, {}, /HTTP 403/], [{}, 500, {}, /HTTP 500/],
+  [{}, 403, { 'x-ratelimit-remaining': '42', 'retry-after': '60' }, /次数已达上限/],
+  [{}, 403, {}, /HTTP 403/], [{}, 503, { 'retry-after': '60' }, /HTTP 503/], [{}, 500, {}, /HTTP 500/],
   [{ ...release(), prerelease: true }, 200, {}, /发布信息无效/],
   [{ ...release(), draft: true }, 200, {}, /发布信息无效/],
   [{ ...release(), html_url: 'https://example.com/update' }, 200, {}, /发布链接无效/],
   [{ ...release(), html_url: release('v9.0.0').html_url }, 200, {}, /发布链接无效/],
   [{}, 200, {}, /发布信息无效/],
 ]) { respond(body, status, headers); await assert.rejects(checkAppUpdate('0.0.1', controller.signal), pattern); }
+const clock = mock.method(Date, 'now', () => 1_800_000_000_250);
+const exhausted = { 'x-ratelimit-remaining': '0', 'x-ratelimit-reset': '1800000125' };
+for (const [status, headers, expectedSeconds] of [
+  [403, exhausted, 125],
+  [429, exhausted, 125],
+  [403, { ...exhausted, 'retry-after': '20' }, 125],
+  [429, { ...exhausted, 'retry-after': '140' }, 140],
+  [403, { ...exhausted, 'x-ratelimit-remaining': '42', 'retry-after': '60' }, 60],
+  [429, { 'x-ratelimit-reset': '1800000125' }, null],
+  [403, { ...exhausted, 'x-ratelimit-reset': '1800000000' }, null],
+  [429, { 'retry-after': '1.5' }, null],
+  [429, { 'retry-after': '1e3' }, null],
+  [403, { ...exhausted, 'x-ratelimit-reset': '99999999999999999999' }, null],
+]) {
+  respond({}, status, headers);
+  const message = expectedSeconds === null ? 'GitHub 请求次数已达上限，请稍后重试' : `GitHub 请求次数已达上限，请约 ${expectedSeconds} 秒后再试`;
+  await assert.rejects(checkAppUpdate('0.0.1', controller.signal), { message });
+}
+clock.mock.restore();
 globalThis.fetch = async () => new Response('<html>bad gateway</html>');
 await assert.rejects(checkAppUpdate('0.0.1', controller.signal), /发布信息无效/);
 globalThis.fetch = async () => { throw new TypeError('Failed to fetch'); };

@@ -3,6 +3,12 @@ const RELEASE_PREFIX = "https://github.com/Minireel/HGhub/releases/tag/";
 
 export type AppRelease = { tag: string; url: string; available: boolean };
 
+function headerSeconds(value: string | null): number {
+  if (!value || !/^[0-9]+$/.test(value)) return 0;
+  const seconds = Number(value);
+  return Number.isSafeInteger(seconds) ? seconds : 0;
+}
+
 function compareNumeric(left: string, right: string): number {
   if (left.length !== right.length) return left.length > right.length ? 1 : -1;
   return left === right ? 0 : left > right ? 1 : -1;
@@ -48,8 +54,15 @@ export async function checkAppUpdate(currentVersion: string, signal: AbortSignal
     throw new Error("无法连接 GitHub，请检查网络后重试");
   }
   if (response.status === 404) return null;
-  if (response.status === 429 || response.status === 403 && response.headers.get("x-ratelimit-remaining") === "0") {
-    throw new Error("GitHub 请求次数已达上限，请稍后重试");
+  const exhausted = response.headers.get("x-ratelimit-remaining") === "0";
+  if (response.status === 429 || (response.status === 403 && (exhausted || response.headers.has("retry-after")))) {
+    const retryAfter = headerSeconds(response.headers.get("retry-after"));
+    // GitHub 的 reset 是 UTC epoch 秒，只有主配额耗尽时才是重试限制。
+    const resetAt = exhausted ? headerSeconds(response.headers.get("x-ratelimit-reset")) : 0;
+    const wait = Math.max(retryAfter, resetAt - Math.floor(Date.now() / 1000));
+    throw new Error(wait > 0
+      ? `GitHub 请求次数已达上限，请约 ${wait} 秒后再试`
+      : "GitHub 请求次数已达上限，请稍后重试");
   }
   if (!response.ok) throw new Error(`检查更新失败（HTTP ${response.status}），请稍后重试`);
   let data;
