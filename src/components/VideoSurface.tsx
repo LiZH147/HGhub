@@ -1,7 +1,6 @@
 import { forwardRef, useEffect, useImperativeHandle, useRef } from "react";
-import Hls from "hls.js";
 import workerPath from 'hls.js/dist/hls.worker.js?url';
-import { hlsPlaybackPath } from '../plugins/mediaCapabilities';
+import { hlsPlaybackPath, loadHls } from '../plugins/mediaCapabilities';
 import { playbackTiming } from '../plugins/playbackTiming';
 import { pluginCommand, type PreparedMedia } from "../plugins/client";
 
@@ -24,7 +23,7 @@ interface Props {
 
 /** Same surface/handle as the original player, loading only host-prepared media URLs. */
 export default forwardRef<VideoHandle, Props>(function VideoSurface(props, forwarded) {
-  const ref=useRef<HTMLVideoElement>(null), latest=useRef(props), hls=useRef<Hls|null>(null);
+  const ref=useRef<HTMLVideoElement>(null), latest=useRef(props), hls=useRef<import("hls.js").default|null>(null);
   const hlsState=useRef<{ url: string; manifestParsed: boolean; manifestLoading: boolean; stopped: boolean }|null>(null);
   const playAttempt=useRef(0), wantsPlay=useRef(props.autoPlay!==false);
   latest.current=props;
@@ -117,15 +116,20 @@ export default forwardRef<VideoHandle, Props>(function VideoSurface(props, forwa
     };
     v.muted=p.muted;v.volume=p.volume;v.playbackRate=p.rate;
     v.addEventListener("loadedmetadata",metadata);v.addEventListener("error",fail);v.addEventListener("playing",playing);v.addEventListener("pause",paused);v.addEventListener("ended",finish);v.addEventListener("timeupdate",timeUpdate);v.addEventListener("seeked",seeked);document.addEventListener("visibilitychange",visibility);
-    if(p.media.format==="hls"&&hlsPlaybackPath(v)==="mse"){
-      const shouldLoad=p.active&&!document.hidden;
-      const engine=new Hls({enableWorker:true,workerPath,autoStartLoad:shouldLoad,startPosition:Math.max(0,p.position),backBufferLength:30,interstitialsController:undefined,contentSteeringController:undefined,enableInterstitialPlayback:false});
-      hls.current=engine;
-      hlsState.current={url:p.media.url,manifestParsed:false,manifestLoading:shouldLoad,stopped:!shouldLoad};
-      engine.attachMedia(v);
-      if(shouldLoad)engine.loadSource(p.media.url);
-      engine.on(Hls.Events.MANIFEST_PARSED,()=>{if(hlsState.current){hlsState.current.manifestParsed=true;hlsState.current.manifestLoading=false;}});
-      engine.on(Hls.Events.ERROR,(_,data)=>{if(data.fatal){if(hlsState.current){hlsState.current.stopped=true;hlsState.current.manifestLoading=false;}fail();}});
+    if(p.media.format==="hls"){
+      // hls.js is its own chunk; only streams that actually use HLS pay for loading it.
+      void loadHls().then(Hls=>{
+        if(disposed)return;
+        if(hlsPlaybackPath(Hls,v)!=="mse"){v.src=p.media.url;return;}
+        const shouldLoad=p.active&&!document.hidden;
+        const engine=new Hls({enableWorker:true,workerPath,autoStartLoad:shouldLoad,startPosition:Math.max(0,p.position),backBufferLength:30,interstitialsController:undefined,contentSteeringController:undefined,enableInterstitialPlayback:false});
+        hls.current=engine;
+        hlsState.current={url:p.media.url,manifestParsed:false,manifestLoading:shouldLoad,stopped:!shouldLoad};
+        engine.attachMedia(v);
+        if(shouldLoad)engine.loadSource(p.media.url);
+        engine.on(Hls.Events.MANIFEST_PARSED,()=>{if(hlsState.current){hlsState.current.manifestParsed=true;hlsState.current.manifestLoading=false;}});
+        engine.on(Hls.Events.ERROR,(_,data)=>{if(data.fatal){if(hlsState.current){hlsState.current.stopped=true;hlsState.current.manifestLoading=false;}fail();}});
+      }).catch(()=>{if(!disposed)fail();});
     }else v.src=p.media.url;
     playbackTiming(p.media.sessionId,'media-load');
     if(v.requestVideoFrameCallback)firstFrame=v.requestVideoFrameCallback(()=>{if(!disposed){playbackTiming(p.media.sessionId,'first-frame',started);if(p.media.requestedAt!==undefined)playbackTiming(p.media.sessionId,'intent-to-first-frame',p.media.requestedAt);}});

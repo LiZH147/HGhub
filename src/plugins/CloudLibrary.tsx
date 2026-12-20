@@ -56,7 +56,7 @@ function merge<T extends { id: string }>(a: T[], b: T[]) { const ids = new Set(a
 function FollowingAuthor({ plugin, author, removed }: { plugin: InstalledPlugin; author: Author; removed: () => void }) {
   const request = usePluginRequests(), [busy, setBusy] = useState(false), [error, setError] = useState("");
   const avatar = useAssetUrls(plugin.meta.id, author.avatar ? [author.avatar] : []);
-  return <article className="hpp-following-author"><div className="hpp-profile">{avatar[0] && <img src={avatar[0]} alt=""/>}<strong>{author.name}</strong></div><p className="hpp-muted">{author.description}</p><Notice error={error}/>
+  return <article className="hpp-following-author"><div className="hpp-profile">{avatar[0] && <img src={avatar[0]} alt="" loading="lazy" decoding="async"/>}<strong>{author.name}</strong></div><p className="hpp-muted">{author.description}</p><Notice error={error}/>
     {plugin.methods.includes("interact.follow") && <button disabled={busy} onClick={() => { setBusy(true); setError(""); void request("call", { id: plugin.meta.id, method: "interact.follow", args: { authorId: author.id, on: false } }).then(removed).catch(e => setError(pluginError(e))).finally(() => setBusy(false)); }}>取消关注 · {author.name}</button>}
   </article>;
 }

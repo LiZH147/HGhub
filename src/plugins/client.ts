@@ -28,7 +28,9 @@ const authSuccessListeners = new Set<(id: string) => void>();
 let mediaReady: Promise<unknown> | undefined;
 function ensureMediaCapabilities() {
   // All first-use requests share registration; retry a failed IPC on the next action.
-  return mediaReady ??= invoke("hpp_manage", { action: "host.media.configure", params: probeMediaCapabilities() }).catch(error => {
+  return mediaReady ??= probeMediaCapabilities()
+    .then(params => invoke("hpp_manage", { action: "host.media.configure", params }))
+    .catch(error => {
     mediaReady = undefined;
     throw error;
   });

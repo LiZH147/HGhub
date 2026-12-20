@@ -1,4 +1,33 @@
-import React, { useEffect, useState } from "react";
+import React, { useEffect, useRef, useState } from "react";
+
+/**
+ * Shared dialog behaviour: while open, focus moves inside (so global shortcuts such as
+ * number keys do not fire underneath), Escape closes it, and focus returns afterwards.
+ */
+function useDialog(open: boolean, onClose: () => void) {
+  const panel = useRef<HTMLDivElement | null>(null);
+  const closeRef = useRef(onClose);
+  closeRef.current = onClose;
+  useEffect(() => {
+    if (!open) return;
+    const previous = document.activeElement instanceof HTMLElement ? document.activeElement : null;
+    const timer = window.setTimeout(() => panel.current?.focus({ preventScroll: true }), 0);
+    const onKey = (event: KeyboardEvent) => {
+      if (event.key === "Escape" && !event.defaultPrevented) {
+        event.preventDefault();
+        event.stopPropagation();
+        closeRef.current();
+      }
+    };
+    window.addEventListener("keydown", onKey, true);
+    return () => {
+      window.clearTimeout(timer);
+      window.removeEventListener("keydown", onKey, true);
+      previous?.focus({ preventScroll: true });
+    };
+  }, [open]);
+  return panel;
+}
 /* ——— 头像 ——— */
 export function Avatar({ hue = 250, icon, name, size = 40, ring = false, className = "" }: {
   hue?: number; icon?: React.ReactNode; name?: string; size?: number; ring?: boolean; className?: string;
@@ -17,8 +46,9 @@ export function Avatar({ hue = 250, icon, name, size = 40, ring = false, classNa
 }
 
 /* ——— 底部弹层 ——— */
-export function Sheet({ open, onClose, children, z = "z-40" }: { open: boolean; onClose: () => void; children: React.ReactNode; z?: string }) {
+export function Sheet({ open, onClose, children, z = "z-40", label }: { open: boolean; onClose: () => void; children: React.ReactNode; z?: string; label?: string }) {
   const [render, setRender] = useState(open);
+  const panel = useDialog(open, onClose);
   useEffect(() => {
     if (open) setRender(true);
     else { const t = window.setTimeout(() => setRender(false), 230); return () => window.clearTimeout(t); }
@@ -28,7 +58,8 @@ export function Sheet({ open, onClose, children, z = "z-40" }: { open: boolean; 
     <div className={`absolute inset-0 ${z}`}>
       <div className={`absolute inset-0 ${open ? "a-fade" : "opacity-0 transition-opacity duration-200"}`}
         style={{ background: "rgba(0,0,0,.55)" }} onClick={onClose} />
-      <div className={`absolute bottom-0 inset-x-0 bg-s2 elev-3 overflow-hidden ${open ? "a-sheet" : "a-sheet-out"}`}
+      <div ref={panel} role="dialog" aria-modal="true" aria-label={label} tabIndex={-1}
+        className={`absolute bottom-0 inset-x-0 bg-s2 elev-3 overflow-hidden outline-none ${open ? "a-sheet" : "a-sheet-out"}`}
         style={{ paddingBottom: "var(--sab, 0px)", borderTopLeftRadius: "var(--r-lg)", borderTopRightRadius: "var(--r-lg)" }}>
         <div className="pt-3 pb-1 flex justify-center"><div className="w-8 h-1 rounded-full bg-dim/70" /></div>
         {children}
@@ -38,8 +69,9 @@ export function Sheet({ open, onClose, children, z = "z-40" }: { open: boolean; 
 }
 
 /* ——— 居中弹窗 ——— */
-export function Modal({ open, onClose, children, width = 340 }: { open: boolean; onClose: () => void; children: React.ReactNode; width?: number }) {
+export function Modal({ open, onClose, children, width = 340, label }: { open: boolean; onClose: () => void; children: React.ReactNode; width?: number; label?: string }) {
   const [render, setRender] = useState(open);
+  const panel = useDialog(open, onClose);
   useEffect(() => {
     if (open) setRender(true);
     else { const t = window.setTimeout(() => setRender(false), 200); return () => window.clearTimeout(t); }
@@ -48,7 +80,8 @@ export function Modal({ open, onClose, children, width = 340 }: { open: boolean;
   return (
     <div className="absolute inset-0 z-[55] flex items-center justify-center p-6">
       <div className={`absolute inset-0 bg-black/65 backdrop-blur-sm ${open ? "a-fade" : "opacity-0 transition-opacity"}`} onClick={onClose} />
-      <div className={`relative bg-s3 rounded-(--r-lg) elev-3 ${open ? "a-scale-in" : "opacity-0 scale-90 transition-all"}`} style={{ width, maxWidth: "100%" }}>
+      <div ref={panel} role="dialog" aria-modal="true" aria-label={label} tabIndex={-1}
+        className={`relative bg-s3 rounded-(--r-lg) elev-3 outline-none ${open ? "a-scale-in" : "opacity-0 scale-90 transition-all"}`} style={{ width, maxWidth: "100%" }}>
         {children}
       </div>
     </div>

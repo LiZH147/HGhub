@@ -90,7 +90,7 @@ function CommentRow({ plugin, comment }: { plugin: InstalledPlugin; comment: Com
     }
     finally { lock.current = false; setBusy(false); }
   };
-  return <article className="hpp-comment"><div className="hpp-comment-author">{avatar[0] && <img src={avatar[0]} alt="" loading="lazy"/>}<strong>{comment.author.name}</strong>{comment.pinned && <small>置顶</small>}{comment.region && <small>{comment.region}</small>}{comment.createdAt !== undefined && <time>{new Date(comment.createdAt).toLocaleString()}</time>}</div>
+  return <article className="hpp-comment"><div className="hpp-comment-author">{avatar[0] && <img src={avatar[0]} alt="" loading="lazy" decoding="async"/>}<strong>{comment.author.name}</strong>{comment.pinned && <small>置顶</small>}{comment.region && <small>{comment.region}</small>}{comment.createdAt !== undefined && <time>{new Date(comment.createdAt).toLocaleString()}</time>}</div>
     <p className="hpp-comment-text">{comment.text}</p><Notice error={error}/><div className="hpp-source-tabs">
       {canLike && plugin.methods.includes("comments.like") && <button disabled={busy} aria-pressed={!!liked} onClick={() => void like()}>{liked ? "取消评论点赞" : "点赞评论"}{likes !== undefined ? ` · ${likes}` : ""}</button>}
       {!unsupported && <button aria-expanded={replies} onClick={() => setReplies(v => !v)}>{replies ? "收起回复" : `查看回复${comment.replyCount !== undefined ? ` · ${comment.replyCount}` : ""}`}</button>}

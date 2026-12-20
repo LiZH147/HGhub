@@ -1,4 +1,3 @@
-import Hls from "hls.js";
 import type { Codec } from "./protocol";
 
 export interface MediaCapabilities {
@@ -6,18 +5,35 @@ export interface MediaCapabilities {
   formats: ("hls" | "progressive")[];
 }
 
+export type HlsLib = typeof import("hls.js").default;
+
+let hlsModule: Promise<HlsLib> | undefined;
+
+/**
+ * hls.js is a large library that is only needed once a stream is probed or played.
+ * Loading it as its own chunk keeps the first render free of it; a failed load is
+ * retried on the next call instead of caching the rejection.
+ */
+export function loadHls(): Promise<HlsLib> {
+  return hlsModule ??= import("hls.js").then(module => module.default).catch(error => {
+    hlsModule = undefined;
+    throw error;
+  });
+}
+
 // Use exactly the path VideoSurface selects, including Hls.js's preference for
 // ManagedMediaSource. OS decoder lists do not describe WebView playback.
-export function hlsPlaybackPath(video: HTMLVideoElement): "mse" | "native" | "unsupported" {
+export function hlsPlaybackPath(Hls: HlsLib, video: HTMLVideoElement): "mse" | "native" | "unsupported" {
   if (Hls.isSupported()) return "mse";
   return video.canPlayType("application/vnd.apple.mpegurl") || video.canPlayType("application/x-mpegURL")
     ? "native" : "unsupported";
 }
 
-export function probeMediaCapabilities(): MediaCapabilities {
+export async function probeMediaCapabilities(): Promise<MediaCapabilities> {
+  const Hls = await loadHls();
   const video = document.createElement("video");
   const mse = Hls.getMediaSource();
-  const hlsPath = hlsPlaybackPath(video);
+  const hlsPath = hlsPlaybackPath(Hls, video);
   const candidates: [Codec, string[]][] = [
     ["h264", ["avc1.42E01E"]],
     ["hevc", ["hvc1.1.6.L93.B0", "hev1.1.6.L93.B0"]],

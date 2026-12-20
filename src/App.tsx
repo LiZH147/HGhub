@@ -38,7 +38,7 @@ function Application() {
     if(e.defaultPrevented||e.isComposing||document.querySelector("dialog[open]")||target.closest("input,textarea,select,[contenteditable=true],[role=dialog]"))return;
     if(e.key==="Escape"){if(runBack(10)){e.preventDefault();return;}if(app.fs){e.preventDefault();app.setFs(false);return;}if(document.fullscreenElement){e.preventDefault();void document.exitFullscreen();return;}if(runBack()){e.preventDefault();return;}app.pop();}
     else if(e.altKey||e.ctrlKey||e.metaKey)return;
-    else if(e.key==="/"){e.preventDefault();app.setTab("search");}
+    else if(e.key==="/"){e.preventDefault();app.setTab("search");window.setTimeout(()=>{const inputs=Array.from(document.querySelectorAll<HTMLInputElement>('input[aria-label="搜索所有插件"]'));inputs.find(el=>el.offsetParent!==null)?.focus({preventScroll:true});},0);}
     else if(!e.repeat&&["1","2","3","4"].includes(e.key))app.setTab((["home","search","category","profile"] as Tab[])[Number(e.key)-1]);
   };window.addEventListener("keydown",fn);return()=>window.removeEventListener("keydown",fn);},[app.pop,app.setTab,app.fs]);
   const tabH = app.tabIcons ? 50 : 40;

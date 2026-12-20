@@ -577,12 +577,33 @@ html.theme-light .article-body { color: rgba(20,24,30,.82); }
 .hg-chip:active  { background: rgba(0, 0, 0, .62); }
 .hg-ov-shadow    { text-shadow: 0 1px 8px rgba(0, 0, 0, .7); }
 
-/* 安卓 WebView 点按会留下系统黄色焦点框，视频/底栏这类沉浸按钮一律去掉 */
+/* 安卓 WebView 点按会留下系统黄色焦点框：默认去掉；支持 :focus-visible 的现代内核上，
+   键盘导航（Tab）仍给出可见焦点环，不再牺牲无障碍。 */
 .hg-tabbar button,
 .hg-player-ui button,
 .hg-chip,
 .hg-chip-strong { outline: none; -webkit-tap-highlight-color: transparent; }
-.hg-tabbar button:focus,
-.hg-tabbar button:focus-visible,
-.hg-player-ui button:focus,
-.hg-player-ui button:focus-visible { outline: none; }
+@supports selector(:focus-visible) {
+  .hg-tabbar button:focus-visible,
+  .hg-player-ui button:focus-visible,
+  .hg-chip:focus-visible,
+  .hg-chip-strong:focus-visible { outline: 2px solid var(--p-primary); outline-offset: -2px; }
+}
+
+/* 统一键盘焦点环：只在键盘可见焦点时出现，鼠标/触摸点击不显示。 */
+@supports selector(:focus-visible) {
+  :where(button, a[href], [role="button"], summary, input[type="checkbox"], input[type="radio"], select):focus-visible {
+    outline: 2px solid var(--p-primary);
+    outline-offset: 2px;
+  }
+}
+
+/* 系统开启「减少动态效果」时去掉位移/缩放动画与过渡，只保留最终状态。 */
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+    scroll-behavior: auto !important;
+  }
+}

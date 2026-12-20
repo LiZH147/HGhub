@@ -11,7 +11,8 @@ const bundle = await build({ entryPoints: ['src/plugins/mediaCapabilities.ts', '
   } }],
 });
 const load = name => import(`data:text/javascript;base64,${Buffer.from(bundle.outputFiles.find(f => f.path.endsWith(name)).text).toString('base64')}`);
-const { probeMediaCapabilities, hlsPlaybackPath } = await load('mediaCapabilities.js');
+const { probeMediaCapabilities, hlsPlaybackPath, loadHls } = await load('mediaCapabilities.js');
+const Hls = await loadHls();
 const mime = { h264: 'avc1.', hevc: 'hvc1.', av1: 'av01.' };
 function setup({ file = [], mse = [], hls = false, native = false, maybe = false, audio = true } = {}) {
   const supports = (type, codecs) => type.startsWith('audio/') ? audio : codecs.some(c => type.includes(mime[c]));
@@ -21,23 +22,23 @@ function setup({ file = [], mse = [], hls = false, native = false, maybe = false
   return video;
 }
 setup();
-assert.deepEqual(probeMediaCapabilities(), { codecs: [], formats: [] });
+assert.deepEqual(await probeMediaCapabilities(), { codecs: [], formats: [] });
 setup({ file: ['h264', 'hevc'] });
-assert.deepEqual(probeMediaCapabilities(), { codecs: ['h264', 'hevc'], formats: ['progressive'] });
+assert.deepEqual(await probeMediaCapabilities(), { codecs: ['h264', 'hevc'], formats: ['progressive'] });
 const nativeVideo = setup({ file: ['h264', 'hevc'], native: true });
-assert.equal(hlsPlaybackPath(nativeVideo), 'native');
-assert.deepEqual(probeMediaCapabilities(), { codecs: ['h264', 'hevc'], formats: ['hls', 'progressive'] });
+assert.equal(hlsPlaybackPath(Hls, nativeVideo), 'native');
+assert.deepEqual(await probeMediaCapabilities(), { codecs: ['h264', 'hevc'], formats: ['hls', 'progressive'] });
 const mseVideo = setup({ file: ['h264', 'hevc', 'av1'], mse: ['h264', 'av1'], hls: true, native: true });
-assert.equal(hlsPlaybackPath(mseVideo), 'mse'); // Same precedence as VideoSurface.
-assert.deepEqual(probeMediaCapabilities(), { codecs: ['h264', 'av1'], formats: ['hls', 'progressive'] });
+assert.equal(hlsPlaybackPath(Hls, mseVideo), 'mse'); // Same precedence as VideoSurface.
+assert.deepEqual(await probeMediaCapabilities(), { codecs: ['h264', 'av1'], formats: ['hls', 'progressive'] });
 setup({ mse: ['av1'], hls: true });
-assert.deepEqual(probeMediaCapabilities(), { codecs: ['av1'], formats: ['hls'] });
+assert.deepEqual(await probeMediaCapabilities(), { codecs: ['av1'], formats: ['hls'] });
 setup({ file: ['hevc'], mse: ['h264'], hls: true });
-assert.deepEqual(probeMediaCapabilities(), { codecs: [], formats: ['hls', 'progressive'] });
+assert.deepEqual(await probeMediaCapabilities(), { codecs: [], formats: ['hls', 'progressive'] });
 setup({ file: ['h264'], maybe: true });
-assert.deepEqual(probeMediaCapabilities(), { codecs: [], formats: [] });
+assert.deepEqual(await probeMediaCapabilities(), { codecs: [], formats: [] });
 setup({ file: ['h264'], mse: ['h264'], hls: true, audio: false });
-assert.deepEqual(probeMediaCapabilities(), { codecs: [], formats: [] });
+assert.deepEqual(await probeMediaCapabilities(), { codecs: [], formats: [] });
 
 // First plugin commands must await one registration. Failure must not execute a
 // command using a stale/default environment; the next user action can retry.
@@ -51,6 +52,8 @@ fixture.invoke = async (command, args) => {
   return args.action;
 };
 const first = pluginCommand('list'), second = pluginCommand('call');
+// hls.js loads asynchronously now, so the shared registration starts after a tick.
+for (let i = 0; i < 50 && calls.length === 0; i++) await new Promise(r => setTimeout(r, 0));
 assert.equal(calls.length, 1);
 assert.deepEqual(calls[0].params, { codecs: ['h264'], formats: ['hls', 'progressive'] });
 rejectRegistration(new Error('fixture IPC failure'));

@@ -32,7 +32,7 @@ export default function LivePage({ plugin, onBack, active }: { plugin: Installed
   </BrowseFrame>;
 }
 function ChannelCard({ logo, channel, selected, select }: { logo?: string; channel: Channel; selected: boolean; select: () => void }) {
-  return <button className="hpp-channel" aria-pressed={selected} onClick={select}>{logo && <img src={logo} alt="" loading="lazy"/>}<strong>{channel.number !== undefined ? `${channel.number} · ` : ""}{channel.name}</strong>{channel.now && <span>{channel.now}</span>}</button>;
+  return <button className="hpp-channel" aria-pressed={selected} onClick={select}>{logo && <img src={logo} alt="" loading="lazy" decoding="async"/>}<strong>{channel.number !== undefined ? `${channel.number} · ` : ""}{channel.name}</strong>{channel.now && <span>{channel.now}</span>}</button>;
 }
 function Programmes({ plugin, channelId }: { plugin: InstalledPlugin; channelId: string }) {
   const request = usePluginRequests(), [open, setOpen] = useState(false), [rows, setRows] = useState<Programme[] | null>(null), [error, setError] = useState(""), [busy, setBusy] = useState(false);

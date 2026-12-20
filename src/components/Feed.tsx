@@ -581,7 +581,7 @@ export default function Feed({media, position, active=true, preparing=false, err
   return (
     <div className="hg-swipe-viewport absolute inset-0 overflow-hidden bg-black">
       {!isDesktop && swipe.offset !== 0 && [previousPreview, nextPreview].map((item, i) => <div key={i} aria-hidden="true" className="hg-swipe-neighbor" style={{transform:'translate3d(0,' + (swipe.offset + (i ? swipe.height : -swipe.height)) + 'px,0)',transition:swipe.settling?'transform 220ms cubic-bezier(.2,.7,.2,1)':'none'}}>
-        {(item?.poster || posterUrl) && <img src={item?.poster || posterUrl} alt=""/>}<strong>{item?.title || (i ? '加载下一条…' : '上一条')}</strong>
+        {(item?.poster || posterUrl) && <img src={item?.poster || posterUrl} alt="" decoding="async"/>}<strong>{item?.title || (i ? '加载下一条…' : '上一条')}</strong>
       </div>)}
     <div
       style={{touchAction:!isDesktop&&!panel?'none':undefined,transform:swipe.offset ? 'translate3d(0,' + swipe.offset + 'px,0)' : undefined,transition:swipe.settling?'transform 220ms cubic-bezier(.2,.7,.2,1)':'none'}}
@@ -595,7 +595,7 @@ export default function Feed({media, position, active=true, preparing=false, err
       {/* 氛围背景（全屏时隐藏，避免透出封面底图） */}
       {preview && !fs && (
         <div className="absolute inset-0 scale-110 blur-3xl opacity-25 pointer-events-none">
-          {posterUrl && <img src={posterUrl} alt="" className="w-full h-full object-cover" />}
+          {posterUrl && <img src={posterUrl} alt="" decoding="async" className="w-full h-full object-cover" />}
         </div>
       )}
 
@@ -771,7 +771,7 @@ export default function Feed({media, position, active=true, preparing=false, err
                 </div>
               ) : (
                 <div className="absolute inset-0">
-                  {posterUrl && <img src={posterUrl} alt="" className="w-full h-full object-contain"/>}{!error && <div className="absolute inset-0 flex items-center justify-center text-white/60 text-xs">正在准备播放…</div>}
+                  {posterUrl && <img src={posterUrl} alt="" decoding="async" className="w-full h-full object-contain"/>}{!error && <div className="absolute inset-0 flex items-center justify-center text-white/60 text-xs">正在准备播放…</div>}
                   <div className="absolute inset-0" style={{ background: "rgba(0,0,0,.25)" }} />
                 </div>
               )}

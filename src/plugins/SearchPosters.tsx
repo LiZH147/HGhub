@@ -13,7 +13,7 @@ function PosterCover({ url, title }: { url?: string; title: string }) {
   const timer = useRef<number | undefined>(undefined);
   useEffect(() => () => window.clearTimeout(timer.current), []);
   if (!url || failed) return <span aria-hidden="true" className="absolute inset-0 grid place-items-center text-mut text-3xl">{[...title].slice(0, 2).join("")}</span>;
-  return <img key={attempt} src={url} alt="" loading="lazy" className="absolute inset-0 w-full h-full object-cover"
+  return <img key={attempt} src={url} alt="" loading="lazy" decoding="async" className="absolute inset-0 w-full h-full object-cover"
     onError={() => {
       // 签名链接偶发 404：同一地址自动重试一次，仍失败才落占位。
       if (attempt > 0) setFailed(true);

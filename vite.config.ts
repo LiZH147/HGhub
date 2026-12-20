@@ -31,7 +31,7 @@ export default defineConfig({
     target: ["chrome66", "safari14.1"],
     cssTarget: ["chrome66", "safari13"],
     cssCodeSplit: false,
-    cssMinify: false,
+    cssMinify: true,
     minify: "esbuild",
     sourcemap: false,
   },

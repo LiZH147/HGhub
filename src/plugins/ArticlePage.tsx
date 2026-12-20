@@ -26,7 +26,7 @@ export function ArticleList({ plugin, onBack, open }: { plugin: InstalledPlugin;
   </BrowseFrame>;
 }
 function ArticleCard({ cover, item, open }: { cover?: string; item: ArticleItem; open: () => void }) {
-  return <button className="hpp-article-card" onClick={open}>{cover && <img src={cover} alt="" loading="lazy"/>}<div><h2>{item.title}</h2><p>{item.summary}</p>{item.author && <small>{item.author.name}</small>}</div></button>;
+  return <button className="hpp-article-card" onClick={open}>{cover && <img src={cover} alt="" loading="lazy" decoding="async"/>}<div><h2>{item.title}</h2><p>{item.summary}</p>{item.author && <small>{item.author.name}</small>}</div></button>;
 }
 export default function ArticlePage({ plugin, articleId, onBack, openMedia, active }: {
   plugin: InstalledPlugin; articleId: string; onBack: () => void; openMedia: (mediaId: string) => void; active: boolean;
@@ -78,7 +78,7 @@ function ArticleHtml({ plugin, html }: { plugin: InstalledPlugin; html: string }
   const render = (nodes: RichNode[], prefix = ""): ReactNode[] => nodes.map((node, i) => {
     const key = `${prefix}/${i}`;
     if (typeof node === "string") return node;
-    if (node.tag === "img") return urls[node.image!] ? <img key={key} src={urls[node.image!]} alt={node.alt} loading="lazy"/> : null;
+    if (node.tag === "img") return urls[node.image!] ? <img key={key} src={urls[node.image!]} alt={node.alt} loading="lazy" decoding="async"/> : null;
     if (node.tag === "br" || node.tag === "hr") return createElement(node.tag, { key });
     if (node.tag === "a") return node.href ? <a key={key} href={node.href} onClick={e => { e.preventDefault(); void openPluginLink(node.href!).catch(e => setError(pluginError(e))); }}>{render(node.children, key)}</a> : <span key={key}>{render(node.children, key)}</span>;
     return createElement(node.tag, { key }, render(node.children, key));
