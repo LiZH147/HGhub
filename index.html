@@ -9,7 +9,9 @@
     <title>HGhub · 插件视频播放器</title>
     <script>
       try {
-        if (JSON.parse(localStorage.getItem("hpp.theme") || '"dark"') === "light") document.documentElement.classList.add("theme-light");
+        const pref = JSON.parse(localStorage.getItem("hpp.theme") || '"system"');
+        const light = pref === "system" ? !window.matchMedia("(prefers-color-scheme: dark)").matches : pref === "light";
+        if (light) document.documentElement.classList.add("theme-light");
       } catch (e) {}
     </script>
     <style>html,body{background:#1a1a1a}html.theme-light,html.theme-light body{background:#f3f3f3}</style>

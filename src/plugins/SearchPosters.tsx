@@ -1,3 +1,5 @@
+import { WatchBadge, useObserveWatchCounts, useWorkWatchStatus } from "./WatchBadge";
+import { useEffect, useRef, useState } from "react";
 import { IHeartF, IPlayF } from "../icons";
 import { useAssetUrls } from "./MediaCards";
 import type { SearchHit } from "./searchModel";
@@ -5,11 +7,28 @@ import type { SearchHit } from "./searchModel";
 const count = (n: number) => n >= 10000 ? `${(n / 10000).toFixed(1).replace(/\.0$/, "")}万` : String(n);
 type Poster = { hit: SearchHit; group: SearchHit[]; index: number };
 
+function PosterCover({ url, title }: { url?: string; title: string }) {
+  const [failed, setFailed] = useState(false);
+  const [attempt, setAttempt] = useState(0);
+  const timer = useRef<number | undefined>(undefined);
+  useEffect(() => () => window.clearTimeout(timer.current), []);
+  if (!url || failed) return <span aria-hidden="true" className="absolute inset-0 grid place-items-center text-mut text-3xl">{[...title].slice(0, 2).join("")}</span>;
+  return <img key={attempt} src={url} alt="" loading="lazy" className="absolute inset-0 w-full h-full object-cover"
+    onError={() => {
+      // 签名链接偶发 404：同一地址自动重试一次，仍失败才落占位。
+      if (attempt > 0) setFailed(true);
+      else timer.current = window.setTimeout(() => setAttempt(1), 800);
+    }}/>;
+}
+
 // Reuses the historical WaterfallCard presentation; each plugin prepares its own protected images in a batch.
 function SourcePosters({ pluginId, posters, name, open }: { pluginId: string; posters: Poster[]; name: string; open: (group: SearchHit[]) => void }) {
   const urls = useAssetUrls(pluginId, posters.flatMap(p => p.hit.item.cover ? [p.hit.item.cover] : []));
+  const watchStatus = useWorkWatchStatus();
   let imageIndex = 0;
   return <>{posters.map(({ hit: { item: v }, group, index }) => {
+    const states = group.map(({pluginId, item}) => watchStatus(pluginId, item));
+    const status = states.includes("completed") ? "completed" : states.find(Boolean);
     const cover = v.cover ? urls[imageIndex++] : undefined;
     const badge = v.badge || (v.status === "finished" ? "已完结" : v.episodeCount ? `更新至${v.episodeCount}集` : "");
     const plays = v.stats?.plays ?? v.stats?.hot;
@@ -17,8 +36,8 @@ function SourcePosters({ pluginId, posters, name, open }: { pluginId: string; po
     return <button key={v.id} onClick={() => open(group)} style={{ order: index }}
       className="legacy-search-poster relative w-full overflow-hidden text-left bg-s1 elev-1 pressable block rounded-(--r-sm)">
       <div className="relative aspect-[3/4] overflow-hidden bg-s2 rounded-(--r-sm)">
-      {cover ? <img src={cover} alt="" loading="lazy" className="absolute inset-0 w-full h-full object-cover" onError={e => { e.currentTarget.style.visibility = "hidden"; }}/>
-        : <span className="absolute inset-0 grid place-items-center text-mut text-3xl">{v.title.slice(0, 2)}</span>}
+      <PosterCover key={cover} url={cover} title={v.title}/>
+      <WatchBadge status={status}/>
 
       {badge && <span className="absolute top-1.5 left-1.5 px-1.5 py-0.5 rounded-md text-[9px] font-bold brand-grad elev-1">{badge}</span>}
       {plays !== undefined && <span className="absolute top-1.5 right-1.5 flex items-center gap-0.5 px-1.5 py-0.5 rounded-md bg-black/45 backdrop-blur-sm text-[9px] font-semibold text-white/90"><IPlayF size={9}/>{count(plays)}</span>}
@@ -37,6 +56,7 @@ function SourcePosters({ pluginId, posters, name, open }: { pluginId: string; po
 }
 
 export default function SearchPosters({ groups, names, open, viewMode = "grid" }: { viewMode?: "grid" | "detail"; groups: SearchHit[][]; names: Record<string, string>; open: (group: SearchHit[]) => void }) {
+  useObserveWatchCounts(groups.flat());
   const batches = new Map<string, Poster[]>();
   groups.forEach((group, index) => {
     const hit = group.find(h => h.item.cover) || group[0];

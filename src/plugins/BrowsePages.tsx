@@ -1,5 +1,5 @@
 import { isMobile } from "../environment";
-import { useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { useHost } from "./HostContext";
 import { pluginError, type InstalledPlugin } from "./client";
 import { usePluginRequests } from "./usePluginRequests";
@@ -9,6 +9,7 @@ import type { OpenSection } from "./SectionPage";
 import { mergeSearch, type SearchHit } from "./searchModel";
 import { PageLoadMore, usePagedPlugin } from "./usePagedPlugin";
 import SearchPosters from "./SearchPosters";
+import { SourceTagAssignmentDialog } from "./SourceTagEditor";
 import { CAT_ICONS, IGrid, IChevR, IBack, ISearch, IClose, ISettings, IFireF } from "../icons";
 
 // Cache fulfilled metadata only. A view owns its in-flight request and may cancel it.
@@ -44,12 +45,32 @@ export function FilterControls({filters,values,change}:{filters:Filter[];values:
   return <div className="hpp-filters browse-filters">{filters.map(f=><fieldset key={f.id}><legend>{f.label}</legend>{f.options.map(o=>{const checked=(values[f.id]||[]).includes(o.id);return <label key={o.id} className={checked?"is-checked":undefined}><input type={f.multiple?"checkbox":"radio"} name={`filter-${f.id}`} checked={checked} onChange={e=>change({...values,[f.id]:f.multiple?e.target.checked?[...(values[f.id]||[]),o.id]:(values[f.id]||[]).filter(id=>id!==o.id):[o.id]})}/>{o.label}</label>;})}<button type="button" aria-pressed={!values[f.id]?.length} onClick={()=>change({...values,[f.id]:[]})}>不限</button></fieldset>)}</div>;
 }
 export function PluginCategory({open,manage,openContent}:{open:OpenMedia;manage:()=>void;openContent?:(kind:"live"|"articles"|"feed"|"recommendations",pluginId:string)=>void}) {
-  const {sources}=useHost(),available=sources.filter(p=>["catalog.getCategories","home.getSections","live.resolve","articles.list","feed.list"].some(m=>p.methods.includes(m))),[selected,setSelected]=useState("");
-  const current=available.find(p=>p.meta.id===selected)||available[0];
-  return <div className={"hpp-page hpp-category-page refined-page"+(isMobile?" refined-mobile":"")}><header className="shrink-0 px-4 pb-2" style={{paddingTop:"calc(var(--sat,0px) + 14px)"}}><h1 className="text-[24px] font-bold text-on leading-none">分类</h1></header><CategorySourceTabs plugins={available} selectedId={current?.meta.id} select={setSelected}/><div className="hpp-scroll"><div className="hpp-content">
-    {current && openContent && <nav className="hpp-content-entries" aria-label="其他内容">{([['recommendations','home.getSections','推荐分区'],['live','live.resolve','直播'],['articles','articles.list','图文'],['feed','feed.list','信息流']] as const).filter(([,method])=>current.methods.includes(method)).map(([kind,,label])=><button key={kind} aria-label={label+" · "+current.meta.name} onClick={()=>openContent(kind,current.meta.id)}><span className="category-entry-icon"><IGrid size={18}/></span><span><strong>{label}</strong><small>{current.meta.name}</small></span><IChevR size={16}/></button>)}</nav>}
-    {current?.methods.includes("catalog.getCategories")?<CategoryOverview key={current.meta.id+current.revision} plugin={current} open={open}/>:!current?<EmptySources manage={manage}/>:<p className="hpp-muted">选择上方内容入口开始浏览。</p>}
-  </div></div></div>;
+  const {sources, sourceTags}=useHost(),available=sources.filter(p=>["catalog.getCategories","home.getSections","live.resolve","articles.list","feed.list"].some(m=>p.methods.includes(m))),[selected,setSelected]=useState("");
+  const [tagId, setTagId] = useState("");
+  const [editingSource, setEditingSource] = useState<{ id: string; name: string } | null>(null);
+  const closeTagEditor = useCallback(() => setEditingSource(null), []);
+  const tag = sourceTags.find(item => item.id === tagId);
+  const untagged = tagId === "untagged";
+  const filtered = untagged
+    ? available.filter(p => !sourceTags.some(item => item.sourceIds.includes(p.meta.id)))
+    : tag ? available.filter(p => tag.sourceIds.includes(p.meta.id)) : available;
+  const current=filtered.find(p=>p.meta.id===selected)||filtered[0];
+  return <div className={"hpp-page hpp-category-page refined-page"+(isMobile?" refined-mobile":"")}><header className="shrink-0 px-4 pb-2" style={{paddingTop:"calc(var(--sat,0px) + 14px)"}}><h1 className="text-[24px] font-bold text-on leading-none">分类</h1></header>
+  <nav className="source-tag-category-filter" aria-label="按标签筛选片源">
+    <button type="button" aria-pressed={!tag && !untagged} onClick={() => setTagId("")}>全部</button>
+    {sourceTags.map(item => <button type="button" key={item.id} aria-pressed={tag?.id === item.id}
+      onClick={() => setTagId(item.id)}>{item.name}</button>)}
+    <button type="button" aria-pressed={untagged} onClick={() => setTagId("untagged")}>未分类</button>
+  </nav>
+  <CategorySourceTabs plugins={filtered} selectedId={current?.meta.id} select={setSelected}/><div className="hpp-scroll"><div className="hpp-content">
+    {current && <div className="source-tag-category-actions">
+      {openContent && <nav className="hpp-content-entries" aria-label="其他内容">{([['recommendations','home.getSections','推荐分区'],['live','live.resolve','直播'],['articles','articles.list','图文'],['feed','feed.list','信息流']] as const).filter(([,method])=>current.methods.includes(method)).map(([kind,,label])=><button key={kind} aria-label={label+" · "+current.meta.name} onClick={()=>openContent(kind,current.meta.id)}><span className="category-entry-icon"><IGrid size={18}/></span><span><strong>{label}</strong><small>{current.meta.name}</small></span><IChevR size={16}/></button>)}</nav>}
+      <button className="source-tag-category-edit" type="button" onClick={() => setEditingSource(current.meta)}>设置标签</button>
+    </div>}
+    {current?.methods.includes("catalog.getCategories")?<CategoryOverview key={current.meta.id+current.revision} plugin={current} open={open}/>:!current?((tag||untagged)?<p className="hpp-muted">{untagged?"没有未分类的可浏览片源。":"此标签下没有可浏览的片源。"}</p>:<EmptySources manage={manage}/>):<p className="hpp-muted">选择上方内容入口开始浏览。</p>}
+  </div></div>
+  {editingSource && <SourceTagAssignmentDialog source={editingSource} close={closeTagEditor} />}
+  </div>;
 }
 function CategorySourceTabs({plugins,selectedId,select}:{plugins:InstalledPlugin[];selectedId?:string;select:(id:string)=>void}) {
   const strip=useRef<HTMLElement>(null), [edges,setEdges]=useState({left:false,right:false});
@@ -96,9 +117,11 @@ function CategorySource({plugin:p,open,initialCategory}:{plugin:InstalledPlugin;
   useEffect(()=>{let live=true;setValues({});setSort("");const c=tree.flatMap(c=>[c,...c.children||[]]).find(c=>c.id===category);setFilters(c?.filters||[]);setSorts(c?.sorts||[]);if(category&&p.methods.includes("catalog.getFilters"))void metadata<{filters?:Filter[];sorts?:FilterOption[]}>("call",{id:p.meta.id,method:"catalog.getFilters",args:{categoryId:category}}).then(r=>{if(live){setFilters(r.filters||[]);setSorts(r.sorts||[]);}}).catch(e=>{if(live)setError(pluginError(e));});return()=>{live=false;};},[category]);
   return <><div className="hpp-category-tree">{tree.map(c=><div key={c.id}><button aria-pressed={category===c.id} className={category===c.id?"selected":""} onClick={()=>setCategory(c.id)}>{c.label}</button>{c.children?.map(child=><button key={child.id} aria-pressed={category===child.id} className={category===child.id?"selected":""} onClick={()=>setCategory(child.id)}>{child.label}</button>)}</div>)}</div><FilterControls filters={filters} values={values} change={setValues}/>{!!sorts.length&&<label>排序 <select aria-label="分类排序" value={sort} onChange={e=>setSort(e.target.value)}><option value="">默认</option>{sorts.map(s=><option value={s.id} key={s.id}>{s.label}</option>)}</select></label>}<Notice error={error||list.error||list.warning}/>{list.error&&<button onClick={list.retry}>重试分类</button>}{list.busy&&!list.page?<div className="hpp-skeleton"/>:<MediaCards pluginId={p.meta.id} items={list.page?.items||[]} open={i=>open(p.meta.id,i.id)}/>}<PageLoadMore next={list.page?.next} busy={list.busy} error={list.error} more={list.more}/></>;
 }
+type SearchFailure = { message: string; cursor?: string };
+
 export function PluginSearch({open,manage}:{open:OpenMedia;manage:()=>void}) {
-  const {sources,prefs}=useHost(),request=usePluginRequests(),metadata=usePluginRequests(),suggestRequest=usePluginRequests(),[query,setQuery]=useState(""),[submitted,setSubmitted]=useState(""),[pages,setPages]=useState<Record<string,Page<MediaItem>>>({}),[errors,setErrors]=useState<Record<string,string>>({}),[busy,setBusy]=useState<Record<string,boolean>>({}),[tab,setTab]=useState("all"),[choice,setChoice]=useState<SearchHit[]|null>(null),[suggest,setSuggest]=useState<string[]>([]),[trending,setTrending]=useState<Record<string,string[]>>({}),[filters,setFilters]=useState<Filter[]>([]),[values,setValues]=useState<Record<string,string[]>>({}),epoch=useRef(0);
-  const locks=useRef(new Map<string,number>()), consumed=useRef(new Map<string,Set<string>>()), failedCursors=useRef(new Map<string,string|undefined>()), searchFilters=useRef<Record<string,string[]>>({});
+  const {sources,prefs}=useHost(),request=usePluginRequests(),metadata=usePluginRequests(),suggestRequest=usePluginRequests(),[query,setQuery]=useState(""),[submitted,setSubmitted]=useState(""),[pages,setPages]=useState<Record<string,Page<MediaItem>>>({}),[errors,setErrors]=useState<Record<string,SearchFailure>>({}),[busy,setBusy]=useState<Record<string,boolean>>({}),[tab,setTab]=useState("all"),[choice,setChoice]=useState<SearchHit[]|null>(null),[suggest,setSuggest]=useState<string[]>([]),[trending,setTrending]=useState<Record<string,string[]>>({}),[filters,setFilters]=useState<Filter[]>([]),[values,setValues]=useState<Record<string,string[]>>({}),epoch=useRef(0);
+  const locks=useRef(new Map<string,number>()), consumed=useRef(new Map<string,Set<string>>()), searchFilters=useRef<Record<string,string[]>>({});
   const [warnings,setWarnings]=useState<Record<string,string>>({});
   const [viewMode,setViewMode]=useState<"grid"|"detail">("grid");
   const [showScope,setShowScope]=useState(false),inputRef=useRef<HTMLInputElement>(null);
@@ -111,13 +134,22 @@ export function PluginSearch({open,manage}:{open:OpenMedia;manage:()=>void}) {
   useEffect(()=>{let live=true;setFilters([]);setValues({});const p=prefs.searchMode==="single"?chosen[0]:undefined;if(p?.methods.includes("search.getFilters"))void metadata<Filter[]>("call",{id:p.meta.id,method:"search.getFilters",args:{}}).then(r=>{if(live)setFilters(r);}).catch(()=>{});return()=>{live=false;};},[ids,prefs.searchMode]);
   useEffect(()=>{let live=true;setSuggest([]);const p=prefs.searchMode==="single"?chosen[0]:undefined;const timer=window.setTimeout(()=>{if(query.trim()&&p?.methods.includes("search.suggest"))void suggestRequest<string[]>("call",{id:p.meta.id,method:"search.suggest",args:{query}}).then(r=>{if(live)setSuggest(r);}).catch(()=>{});},300);return()=>{live=false;clearTimeout(timer);suggestRequest.cancelAll();};},[query,ids,prefs.searchMode]);
   useEffect(()=>{request.cancelAll();epoch.current++;setPages({});setErrors({});setBusy({});setSubmitted("");setTab(prefs.searchMode==="all"?"all":chosen[0]?.meta.id||"");return()=>{epoch.current++;request.cancelAll();};},[ids,prefs.searchMode]);
+  const aggregate = prefs.searchMode !== "single";
   const load=async(p:InstalledPlugin,q:string,n:number,cursor?:string)=>{
     if(n!==epoch.current||locks.current.get(p.meta.id)===n||cursor!==undefined&&consumed.current.get(p.meta.id)?.has(cursor))return;
-    locks.current.set(p.meta.id,n);failedCursors.current.set(p.meta.id,cursor);
-    setBusy(old=>({...old,[p.meta.id]:true}));setErrors(old=>({...old,[p.meta.id]:""}));
+    locks.current.set(p.meta.id,n);
+    const clearFailure = (old: Record<string, SearchFailure>) => {
+      if (!old[p.meta.id]) return old;
+      const next = { ...old };
+      delete next[p.meta.id];
+      return next;
+    };
+    setBusy(old=>({...old,[p.meta.id]:true}));
+    if (!aggregate) setErrors(clearFailure);
     try{
       const r=await request<Page<MediaItem>>("call",{id:p.meta.id,method:"search.search",args:{query:q,filters:searchFilters.current,cursor,limit:40}});
       if(n!==epoch.current)return;
+      if (aggregate) setErrors(clearFailure);
       const seen=cursor===undefined?new Set<string>():consumed.current.get(p.meta.id)||new Set<string>();
       if(cursor!==undefined)seen.add(cursor);consumed.current.set(p.meta.id,seen);
       const repeated=!!r.next&&seen.has(r.next);
@@ -126,14 +158,29 @@ export function PluginSearch({open,manage}:{open:OpenMedia;manage:()=>void}) {
         const previous=cursor===undefined?[]:old[p.meta.id]?.items||[],ids=new Set(previous.map(i=>i.id));
         return {...old,[p.meta.id]:{...r,next:repeated?null:r.next,items:[...previous,...r.items.filter(i=>{if(ids.has(i.id))return false;ids.add(i.id);return true;})]}};
       });
-    }catch(e){if(n===epoch.current&&(e as {code?:string}).code!=="CANCELLED")setErrors(old=>({...old,[p.meta.id]:pluginError(e)}));}
+    } catch (e) {
+      if (n !== epoch.current || (e !== null && typeof e === "object" && "code" in e && e.code === "CANCELLED")) return;
+      const message = pluginError(e);
+      setErrors(old => {
+        const previous = old[p.meta.id];
+        if (previous?.message === message && previous.cursor === cursor) return old;
+        return { ...old, [p.meta.id]: { message, cursor } };
+      });
+    }
     finally{if(locks.current.get(p.meta.id)===n)locks.current.delete(p.meta.id);if(n===epoch.current)setBusy(old=>({...old,[p.meta.id]:false}));}
   };
-  const search=(q=query)=>{q=q.trim();if(!q||!chosen.length)return;setQuery(q);setHistory(old=>[q,...old.filter(h=>h!==q)].slice(0,20));request.cancelAll();const n=++epoch.current;locks.current.clear();consumed.current.clear();failedCursors.current.clear();searchFilters.current=values;setSubmitted(q);setPages({});setErrors({});setWarnings({});setBusy({});setChoice(null);setSuggest([]);for(const p of chosen)void load(p,q,n);};
+  const search=(q=query)=>{q=q.trim();if(!q||!chosen.length)return;setQuery(q);setHistory(old=>[q,...old.filter(h=>h!==q)].slice(0,20));request.cancelAll();const n=++epoch.current;locks.current.clear();consumed.current.clear();searchFilters.current=values;setSubmitted(q);setPages({});setErrors({});setWarnings({});setBusy({});setChoice(null);setSuggest([]);for(const p of chosen)void load(p,q,n);};
   useEffect(()=>{if(submitted)search(submitted);},[JSON.stringify(values)]);
   const hits=chosen.flatMap(p=>(pages[p.meta.id]?.items||[]).map(item=>({pluginId:p.meta.id,item}))),groups=mergeSearch(hits);
   const visibleGroups=tab==="all"?groups:hits.filter(h=>h.pluginId===tab).map(h=>[h]);
   const activeSources=tab==="all"?chosen:chosen.filter(p=>p.meta.id===tab);
+  const failedSources = aggregate ? chosen.filter(p => errors[p.meta.id]) : [];
+  const visibleFailures = tab === "all" ? failedSources : failedSources.filter(p => p.meta.id === tab);
+  const pageFailureCount = failedSources.reduce((total, p) => total + (errors[p.meta.id].cursor !== undefined ? 1 : 0), 0);
+  const searchFailureCount = failedSources.length - pageFailureCount;
+  const failureLabels = [];
+  if (searchFailureCount) failureLabels.push(`${searchFailureCount} 个来源搜索失败`);
+  if (pageFailureCount) failureLabels.push(`${pageFailureCount} 个来源加载下一页失败`);
   const loading=activeSources.some(p=>busy[p.meta.id]);
   const clear=()=>{request.cancelAll();suggestRequest.cancelAll();epoch.current++;setQuery("");setSubmitted("");setPages({});setErrors({});setWarnings({});setBusy({});setChoice(null);setSuggest([]);inputRef.current?.focus();};
   const openGroup=(group:SearchHit[])=>group.length>1?setChoice(group):open(group[0].pluginId,group[0].item.id);
@@ -150,6 +197,7 @@ export function PluginSearch({open,manage}:{open:OpenMedia;manage:()=>void}) {
     </div>
     {isMobile&&<button className="search-scope-trigger" aria-expanded={showScope} onClick={()=>setShowScope(v=>!v)}><ISettings size={15}/><span>搜索范围</span><strong>{prefs.searchMode==="all"?"综合 · 全部 "+chosen.length+" 个来源":"已选 "+chosen.length+" 个来源"}</strong><IChevR size={14}/></button>}
     <div className="refined-search-scroll flex-1 min-h-0 scroll-y px-4 pb-6">
+      <div className="sr-only" role="status" aria-atomic="true">{submitted && failureLabels.length ? `有 ${failureLabels.join("，")}` : ""}</div>
       <div className={`legacy-search-options refined-scope ${showScope?"is-open":""}`}><Scope kind="search" plugins={available}/><FilterControls filters={filters} values={values} change={setValues}/><button onClick={manage} className="text-primary text-xs pressable">管理插件</button></div>
       {!!suggest.length&&query!==submitted&&<div className="flex flex-wrap gap-2 mb-3" aria-label="搜索建议">{suggest.map(s=><button className="px-3 h-8 rounded-(--r-ctl) bg-s3 text-xs text-on pressable" key={s} onClick={()=>search(s)}>{s}</button>)}</div>}
       {!submitted?<div className="refined-search-idle"><div className="refined-search-recents">
@@ -163,10 +211,26 @@ export function PluginSearch({open,manage}:{open:OpenMedia;manage:()=>void}) {
       </aside></div>:<>
         {chosen.length>1&&<nav className="legacy-search-tabs flex gap-2 overflow-x-auto pb-2" aria-label="搜索结果来源"><button aria-pressed={tab==="all"} className={tab==="all"?"selected":""} onClick={()=>{setTab("all");setChoice(null);}}>全部</button>{chosen.map(p=><button key={p.meta.id} aria-pressed={tab===p.meta.id} className={tab===p.meta.id?"selected":""} onClick={()=>{setTab(p.meta.id);setChoice(null);}}>{p.meta.name}{busy[p.meta.id]?" · 加载中":` · ${pages[p.meta.id]?.items.length||0}`}</button>)}</nav>}
         <div className="refined-results-toolbar"><div className="text-[11.5px] text-mut mt-1 mb-2.5" aria-live="polite">「{submitted}」共 <span className="text-primary font-bold">{visibleGroups.length}</span> 条结果{loading?" · 搜索中…":""}</div><div className="refined-view-toggle" aria-label="结果显示方式"><button aria-pressed={viewMode==="grid"} onClick={()=>setViewMode("grid")}>海报网格</button><button aria-pressed={viewMode==="detail"} onClick={()=>setViewMode("detail")}>详细卡片</button></div></div>
+        {!!failureLabels.length && <details className="mb-3 rounded-(--r-md) bg-s2 text-xs">
+          <summary className="cursor-pointer rounded-(--r-md) px-3 py-2.5 text-mut focus-visible:outline-2 focus-visible:outline-primary">{failureLabels.join(" · ")}</summary>
+          {!!visibleFailures.length && <ul className="px-3 pb-2">
+            {visibleFailures.map(p => {
+              const failure = errors[p.meta.id];
+              return <li key={p.meta.id} className="flex items-center justify-between gap-3 border-t border-(--surface-border) py-1">
+                <div className="min-w-0 wrap-break-word"><strong className="font-medium">{p.meta.name}</strong><p className="text-mut">{failure.cursor === undefined ? "搜索失败" : "加载下一页失败"}：<span>{failure.message}</span></p></div>
+                <button className="pressable min-h-9 shrink-0 px-2 text-primary disabled:opacity-50" aria-label={`重试 ${p.meta.name}`} disabled={busy[p.meta.id]} onClick={() => void load(p, submitted, epoch.current, failure.cursor)}>{busy[p.meta.id] ? "重试中…" : "重试"}</button>
+              </li>;
+            })}
+          </ul>}
+          {visibleFailures.length < failedSources.length && <p className="px-3 pb-3 text-mut">切换到「全部」查看其他失败来源。</p>}
+        </details>}
         {choice?<div className="hpp-source-choice legacy-search-options"><div className="flex items-center justify-between mb-3"><h2 className="text-sm font-bold">选择内容来源</h2><button onClick={()=>setChoice(null)} className="text-primary text-xs">返回搜索</button></div>{choice.map(h=><button className="block w-full text-left p-3 mb-2 bg-s3 rounded-(--r-ctl) text-xs" key={h.pluginId+h.item.id} onClick={()=>open(h.pluginId,h.item.id)}>{sources.find(p=>p.meta.id===h.pluginId)?.meta.name} · {h.item.title}</button>)}</div>:
           <SearchPosters viewMode={viewMode} groups={visibleGroups} names={Object.fromEntries(sources.map(p=>[p.meta.id,p.meta.name]))} open={openGroup}/>}
         {!visibleGroups.length&&(loading?<div className="flex justify-center py-12"><div className="w-8 h-8 spinner" aria-label="正在搜索"/></div>:<div className="py-12 text-center text-mut"><ISearch size={26} className="mx-auto mb-3"/><p className="text-sm">没有找到相关内容</p><p className="text-xs text-dim mt-2">换个关键词或片源试试</p></div>)}
-        {activeSources.map(p=><section key={p.meta.id}><Notice error={errors[p.meta.id]||warnings[p.meta.id]||""}/>{errors[p.meta.id]&&<button className="text-primary text-xs py-3" onClick={()=>void load(p,submitted,epoch.current,failedCursors.current.get(p.meta.id))}>{tab==="all"?`重试 ${p.meta.name}`:"重试搜索"}</button>}{pages[p.meta.id]?.next&&<PageLoadMore next={pages[p.meta.id].next} busy={!!busy[p.meta.id]} error={errors[p.meta.id]||""} more={()=>void load(p,submitted,epoch.current,pages[p.meta.id].next||undefined)} label={`加载更多 · ${p.meta.name}`}/>}</section>)}
+        {activeSources.map(p => {
+          const failure = errors[p.meta.id];
+          return <section key={p.meta.id}><Notice error={(!aggregate&&failure?.message)||warnings[p.meta.id]||""}/>{!aggregate&&failure&&<button className="text-primary text-xs py-3" onClick={()=>void load(p,submitted,epoch.current,failure.cursor)}>重试搜索</button>}{pages[p.meta.id]?.next&&<PageLoadMore next={pages[p.meta.id].next} busy={!!busy[p.meta.id]} error={failure?.message||""} more={()=>void load(p,submitted,epoch.current,pages[p.meta.id].next||undefined)} label={`加载更多 · ${p.meta.name}`}/>}</section>;
+        })}
       </>}
     </div>
   </div>;

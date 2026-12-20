@@ -25,12 +25,46 @@ interface Props {
 /** Same surface/handle as the original player, loading only host-prepared media URLs. */
 export default forwardRef<VideoHandle, Props>(function VideoSurface(props, forwarded) {
   const ref=useRef<HTMLVideoElement>(null), latest=useRef(props), hls=useRef<Hls|null>(null);
+  const hlsState=useRef<{ url: string; manifestParsed: boolean; manifestLoading: boolean; stopped: boolean }|null>(null);
   const playAttempt=useRef(0), wantsPlay=useRef(props.autoPlay!==false);
   latest.current=props;
+  const stopHlsLoad=()=>{
+    const engine=hls.current;
+    if(!engine)return;
+    engine.stopLoad();
+    if(hlsState.current){
+      hlsState.current.stopped=true;
+      if(!hlsState.current.manifestParsed)hlsState.current.manifestLoading=false;
+    }
+  };
+  const resumeHlsLoad=(targetPos?: number)=>{
+    const engine=hls.current;
+    const st=hlsState.current;
+    if(!engine||!st)return;
+    const v=ref.current;
+    const pos=targetPos??(v&&v.readyState>=1?v.currentTime:Math.max(0,latest.current.position));
+    if(!st.manifestParsed){
+      if(!st.manifestLoading){
+        st.manifestLoading=true;
+        st.stopped=false;
+        engine.loadSource(st.url);
+        engine.startLoad(pos);
+      }else if(st.stopped){
+        st.stopped=false;
+        engine.startLoad(pos);
+      }
+      return;
+    }
+    st.stopped=false;
+    engine.startLoad(pos);
+  };
   const play=()=>{
     const v=ref.current;
     if(!v || !latest.current.active || document.hidden)return;
     wantsPlay.current=true;
+    if(hls.current && hlsState.current && (hlsState.current.stopped || (!hlsState.current.manifestParsed && !hlsState.current.manifestLoading) || !hls.current.loadingEnabled)){
+      resumeHlsLoad();
+    }
     const attempt=++playAttempt.current, sessionId=latest.current.media.sessionId;
     if(v.paused || v.readyState<3)latest.current.onWaiting();
     void v.play().catch((error:unknown)=>{
@@ -45,7 +79,7 @@ export default forwardRef<VideoHandle, Props>(function VideoSurface(props, forwa
   useImperativeHandle(forwarded,()=>({
     el:()=>ref.current, play, pause,
     toggle:()=>{const v=ref.current;if(v?.paused)play();else pause();},
-    seek:(t)=>{const v=ref.current;if(!v || !Number.isFinite(t) || !Number.isFinite(v.duration))return;const target=Math.max(0,Math.min(v.duration-.15,t));hls.current?.startLoad(target);v.currentTime=target;latest.current.onTime(target);},
+    seek:(t)=>{const v=ref.current;if(!v || !Number.isFinite(t) || !Number.isFinite(v.duration))return;const target=Math.max(0,Math.min(v.duration-.15,t));resumeHlsLoad(target);v.currentTime=target;latest.current.onTime(target);},
     rate:r=>{if(ref.current)ref.current.playbackRate=r;},mute:m=>{if(ref.current)ref.current.muted=m;},volume:n=>{if(ref.current)ref.current.volume=n;},
   }),[]);
   useEffect(()=>{
@@ -67,22 +101,40 @@ export default forwardRef<VideoHandle, Props>(function VideoSurface(props, forwa
     const seeked=()=>{previousTime=v.currentTime;};
     const playing=()=>{if(!disposed){activity(true);latest.current.onPlaying();}};
     const paused=()=>{if(!disposed&&v.paused){activity(false);latest.current.onTime(v.currentTime);if(!v.ended){if(wantsPlay.current&&latest.current.active&&v.readyState<3)latest.current.onWaiting();else latest.current.onPause();}}};
-    const visibility=()=>{if(document.hidden){resume=!v.paused;v.pause();hls.current?.stopLoad();}else if(resume){resume=false;if(latest.current.active){hls.current?.startLoad(v.currentTime);play();}}};
+    const visibility=()=>{
+      if(document.hidden){
+        resume=wantsPlay.current||!v.paused;
+        v.pause();
+        stopHlsLoad();
+      }else if(latest.current.active){
+        const shouldPlay=resume;
+        resume=false;
+        if(shouldPlay || (hlsState.current?.stopped && v.readyState<1)){
+          resumeHlsLoad();
+        }
+        if(shouldPlay)play();
+      }
+    };
     v.muted=p.muted;v.volume=p.volume;v.playbackRate=p.rate;
     v.addEventListener("loadedmetadata",metadata);v.addEventListener("error",fail);v.addEventListener("playing",playing);v.addEventListener("pause",paused);v.addEventListener("ended",finish);v.addEventListener("timeupdate",timeUpdate);v.addEventListener("seeked",seeked);document.addEventListener("visibilitychange",visibility);
     if(p.media.format==="hls"&&hlsPlaybackPath(v)==="mse"){
-      const engine=new Hls({enableWorker:true,workerPath,autoStartLoad:p.active&&!document.hidden,startPosition:Math.max(0,p.position),backBufferLength:30,interstitialsController:undefined,contentSteeringController:undefined,enableInterstitialPlayback:false});
-      hls.current=engine;engine.loadSource(p.media.url);engine.attachMedia(v);
-      engine.on(Hls.Events.ERROR,(_,data)=>{if(data.fatal)fail();});
+      const shouldLoad=p.active&&!document.hidden;
+      const engine=new Hls({enableWorker:true,workerPath,autoStartLoad:shouldLoad,startPosition:Math.max(0,p.position),backBufferLength:30,interstitialsController:undefined,contentSteeringController:undefined,enableInterstitialPlayback:false});
+      hls.current=engine;
+      hlsState.current={url:p.media.url,manifestParsed:false,manifestLoading:shouldLoad,stopped:!shouldLoad};
+      engine.attachMedia(v);
+      if(shouldLoad)engine.loadSource(p.media.url);
+      engine.on(Hls.Events.MANIFEST_PARSED,()=>{if(hlsState.current){hlsState.current.manifestParsed=true;hlsState.current.manifestLoading=false;}});
+      engine.on(Hls.Events.ERROR,(_,data)=>{if(data.fatal){if(hlsState.current){hlsState.current.stopped=true;hlsState.current.manifestLoading=false;}fail();}});
     }else v.src=p.media.url;
     playbackTiming(p.media.sessionId,'media-load');
     if(v.requestVideoFrameCallback)firstFrame=v.requestVideoFrameCallback(()=>{if(!disposed){playbackTiming(p.media.sessionId,'first-frame',started);if(p.media.requestedAt!==undefined)playbackTiming(p.media.sessionId,'intent-to-first-frame',p.media.requestedAt);}});
     const expiry=p.media.playback.expiresAt;
     const timer=expiry?window.setTimeout(fail,Math.max(1000,Math.min(2_147_483_647,expiry-Date.now()-5000))):undefined;
-    return()=>{disposed=true;playAttempt.current++;if(firstFrame!==undefined)v.cancelVideoFrameCallback(firstFrame);clearTimeout(timer);activity(false);document.removeEventListener("visibilitychange",visibility);v.removeEventListener("loadedmetadata",metadata);v.removeEventListener("error",fail);v.removeEventListener("playing",playing);v.removeEventListener("pause",paused);v.removeEventListener("ended",finish);v.removeEventListener("timeupdate",timeUpdate);v.removeEventListener("seeked",seeked);hls.current?.destroy();hls.current=null;v.pause();v.removeAttribute("src");v.load();};
+    return()=>{disposed=true;playAttempt.current++;if(firstFrame!==undefined)v.cancelVideoFrameCallback(firstFrame);clearTimeout(timer);activity(false);document.removeEventListener("visibilitychange",visibility);v.removeEventListener("loadedmetadata",metadata);v.removeEventListener("error",fail);v.removeEventListener("playing",playing);v.removeEventListener("pause",paused);v.removeEventListener("ended",finish);v.removeEventListener("timeupdate",timeUpdate);v.removeEventListener("seeked",seeked);hls.current?.destroy();hls.current=null;hlsState.current=null;v.pause();v.removeAttribute("src");v.load();};
   },[props.media.sessionId,props.media.version]);
   useEffect(()=>{const v=ref.current;if(v){v.muted=props.muted;v.volume=props.volume;v.playbackRate=props.rate;}},[props.muted,props.volume,props.rate]);
-  useEffect(()=>{if(!props.active||document.hidden){ref.current?.pause();hls.current?.stopLoad();}else if(hls.current)hls.current.startLoad(ref.current?.currentTime||props.position);},[props.active,props.media.sessionId,props.media.version]);
+  useEffect(()=>{if(!props.active||document.hidden){ref.current?.pause();stopHlsLoad();}else if(hls.current&&hlsState.current&&(hlsState.current.stopped||(!hlsState.current.manifestParsed&&!hlsState.current.manifestLoading))){resumeHlsLoad();}},[props.active,props.media.sessionId,props.media.version]);
   const dimensions=()=>{const v=ref.current!;if(Number.isFinite(v.duration))latest.current.onDuration(v.duration);if(v.videoWidth)latest.current.onSize(v.videoWidth,v.videoHeight);};
   const buffered=(v:HTMLVideoElement)=>{props.onBuffered(v.duration&&v.buffered.length?v.buffered.end(v.buffered.length-1)/v.duration:0);let ahead=0;for(let i=0;i<v.buffered.length;i++)if(v.buffered.start(i)<=v.currentTime+.1&&v.buffered.end(i)>v.currentTime)ahead=v.buffered.end(i)-v.currentTime;props.onBuffer?.(ahead);};
   return <div className="absolute inset-0 overflow-hidden" onClick={props.onClick}>

@@ -31,6 +31,7 @@ static MEDIA_TRANSFERS: once_cell::sync::Lazy<Arc<tokio::sync::Semaphore>> =
     once_cell::sync::Lazy::new(|| Arc::new(tokio::sync::Semaphore::new(6)));
 static IMAGE_TRANSFERS: once_cell::sync::Lazy<Arc<tokio::sync::Semaphore>> =
     once_cell::sync::Lazy::new(|| Arc::new(tokio::sync::Semaphore::new(2)));
+mod prefetch;
 mod preload;
 mod refresh;
 mod subtitles;
@@ -41,6 +42,7 @@ pub struct MediaSessions {
     shutdown: CancellationToken,
     preload_gate: tokio::sync::Mutex<()>,
     foreground: Arc<AtomicUsize>,
+    cold_foreground: Arc<AtomicUsize>,
     refreshing: Mutex<HashMap<String, tokio::sync::watch::Sender<Option<Result<PreparedMedia>>>>>,
     refresh_waiters: Mutex<HashMap<String, CancellationToken>>,
 }
@@ -48,6 +50,54 @@ struct Foreground(Arc<AtomicUsize>);
 impl Drop for Foreground {
     fn drop(&mut self) {
         self.0.fetch_sub(1, Ordering::AcqRel);
+    }
+}
+struct ColdForegroundGuard {
+    manager: Arc<PluginManager>,
+    session: Arc<Session>,
+    id: String,
+    index: usize,
+    completed: bool,
+}
+impl ColdForegroundGuard {
+    fn new(manager: &Arc<PluginManager>, session: &Arc<Session>, id: &str, index: usize) -> Self {
+        manager
+            .sessions
+            .cold_foreground
+            .fetch_add(1, Ordering::AcqRel);
+        Self {
+            manager: manager.clone(),
+            session: session.clone(),
+            id: id.to_string(),
+            index,
+            completed: false,
+        }
+    }
+    fn mark_completed(&mut self, ok: bool) {
+        self.completed = ok;
+    }
+}
+impl Drop for ColdForegroundGuard {
+    fn drop(&mut self) {
+        if self.completed
+            && !self.session.cancel.is_cancelled()
+            && self.session.prefetch.is_tracked_segment(self.index)
+        {
+            self.session.prefetch.queue_pending_lookahead(self.index);
+        }
+        let prev = self
+            .manager
+            .sessions
+            .cold_foreground
+            .fetch_sub(1, Ordering::AcqRel);
+        if prev == 1
+            && !self.session.cancel.is_cancelled()
+            && tokio::runtime::Handle::try_current().is_ok()
+        {
+            for idx in self.session.prefetch.take_pending_lookahead() {
+                prefetch::spawn_lookahead(&self.manager, &self.session, &self.id, idx);
+            }
+        }
     }
 }
 struct Session {
@@ -60,6 +110,7 @@ struct Session {
     resources: Mutex<Vec<Resource>>,
     expires_at: Option<u64>,
     cache: preload::Cache,
+    prefetch: prefetch::PrefetchState,
 }
 #[derive(Clone, PartialEq)]
 struct Resource {
@@ -118,6 +169,13 @@ impl MediaSessions {
             .values()
             .any(|s| !s.cancel.is_cancelled() && s.playback.load(Ordering::Acquire))
     }
+    pub fn has_active_plugin_session(&self, id: &str) -> bool {
+        self.sessions
+            .lock()
+            .unwrap()
+            .values()
+            .any(|s| !s.cancel.is_cancelled() && s.providers.contains_key(id))
+    }
     pub fn activity(&self, id: &str, playing: bool, version: Option<u64>) -> Result<()> {
         let all = self.sessions.lock().unwrap();
         let session = all
@@ -137,6 +195,7 @@ impl MediaSessions {
         self.sessions.lock().unwrap().retain(|_, s| {
             if s.providers.contains_key(id) {
                 s.cancel.cancel();
+                s.prefetch.cancel_all();
                 false
             } else {
                 true
@@ -146,6 +205,7 @@ impl MediaSessions {
     pub fn release(&self, id: &str) {
         if let Some(s) = self.sessions.lock().unwrap().remove(id) {
             s.cancel.cancel();
+            s.prefetch.cancel_all();
         }
     }
     pub async fn start(manager: &Arc<PluginManager>) -> Result<String> {
@@ -312,6 +372,7 @@ impl PluginManager {
             resources: Mutex::new(vec![]),
             expires_at: None,
             cache: Default::default(),
+            prefetch: Default::default(),
         });
         let id = uuid::Uuid::new_v4().to_string();
         let mut urls = vec![];
@@ -641,6 +702,7 @@ impl PluginManager {
             resources: Mutex::new(vec![]),
             expires_at: playback["expiresAt"].as_u64(),
             cache: Default::default(),
+            prefetch: Default::default(),
         });
         let root = session.register(resource(
             &provider,
@@ -714,11 +776,19 @@ impl PluginManager {
             playback,
             choices,
         };
+        let is_hls_play = prepared.format == "hls" && params["reason"] != "preload";
+        let eager_session = session.clone();
+        let eager_id = id.clone();
         *session.prepared.lock().unwrap() = Some(prepared.clone());
         all.insert(id, session);
         if let Some((_, old)) = replacement {
             old.cancel.cancel();
             old.cache.cancel();
+            old.prefetch.cancel_all();
+        }
+        drop(all);
+        if is_hls_play {
+            prefetch::spawn_eager_warmup(self, &eager_session, &eager_id);
         }
         Ok(prepared)
     }
@@ -797,11 +867,15 @@ async fn serve_resource(
         let (gate, foreground) = if resource.kind == "image" {
             (&*IMAGE_TRANSFERS, None)
         } else {
-            // Foreground media can interrupt speculative I/O, not just jump a queue.
+            // Foreground media interrupts idle next-episode preloads and other sessions'
+            // prefetches, while preserving the active session's own HLS lookahead cache.
             let sessions = manager.sessions.sessions.lock().unwrap();
             manager.sessions.foreground.fetch_add(1, Ordering::AcqRel);
-            for candidate in sessions.values() {
+            for (other_id, candidate) in sessions.iter() {
                 candidate.cache.cancel();
+                if other_id != &id {
+                    candidate.prefetch.cancel_all();
+                }
             }
             (&*MEDIA_TRANSFERS, Some(Foreground(manager.sessions.foreground.clone())))
         };
@@ -809,7 +883,7 @@ async fn serve_resource(
             _ = session.cancel.cancelled() => return Err(PluginError::cancelled()),
             value = gate.clone().acquire_owned() => value.map_err(|_| PluginError::cancelled())?,
         };
-        let response = proxy(&manager, &session, &id, resource, method, headers).await?;
+        let response = proxy(&manager, &session, &id, index, resource, method, headers).await?;
         let (parts, body) = response.into_parts();
         // Keep the permit for the streamed body, not only until response headers.
         let stream = body.into_data_stream().map(move |chunk| {
@@ -837,14 +911,55 @@ async fn proxy(
     manager: &Arc<PluginManager>,
     session: &Arc<Session>,
     id: &str,
+    index: usize,
     r: Resource,
     method: Method,
     incoming: HeaderMap,
 ) -> Result<Response<Body>> {
+    if let Some(response) =
+        prefetch::try_serve_prefetched(manager, session, id, index, &r, &method, &incoming).await?
+    {
+        return Ok(response);
+    }
     if let Some(response) = preload::cached(manager, session, id, &r, &method, &incoming).await? {
         return Ok(response);
     }
-    proxy_upstream(manager, session, id, r, method, incoming, MAX_RESOURCE).await
+    let track_cold = r.kind == "segment" && method == Method::GET;
+    if !track_cold {
+        return proxy_upstream(manager, session, id, r, method, incoming, MAX_RESOURCE).await;
+    }
+    let guard = ColdForegroundGuard::new(manager, session, id, index);
+    let response = proxy_upstream(
+        manager,
+        session,
+        id,
+        r,
+        method,
+        incoming,
+        prefetch::MAX_PREFETCH_SEGMENT,
+    )
+    .await?;
+    if !response.status().is_success() {
+        return Ok(response);
+    }
+    let (parts, body) = response.into_parts();
+    let stream = futures_util::stream::unfold(
+        (body.into_data_stream(), guard, false),
+        |(mut inner, mut guard, mut failed)| async move {
+            match inner.next().await {
+                Some(Ok(chunk)) => Some((Ok(chunk), (inner, guard, failed))),
+                Some(Err(err)) => {
+                    failed = true;
+                    Some((Err(err), (inner, guard, failed)))
+                }
+                None => {
+                    guard.mark_completed(!failed);
+                    None
+                }
+            }
+        },
+    );
+    Ok(Response::from_parts(parts, Body::from_stream(stream)))
 }
 async fn proxy_upstream(
     manager: &Arc<PluginManager>,
@@ -894,12 +1009,19 @@ async fn proxy_upstream(
     let upstream_headers = upstream.headers().clone();
     let final_url = upstream.url().clone();
     if buffered && !status.is_success() {
-        return Ok(Response::builder()
-            .status(status)
-            .body(Body::empty())
-            .unwrap());
+        if matches!(status.as_u16(), 429 | 503) {
+            prefetch::record_host_backoff(&r.url, &upstream_headers);
+        }
+        let mut response = Response::builder().status(status);
+        if let Some(v) = upstream_headers.get("retry-after") {
+            response = response.header("retry-after", v);
+        }
+        return Ok(response.body(Body::empty()).unwrap());
     }
     if !buffered {
+        if matches!(status.as_u16(), 429 | 503) {
+            prefetch::record_host_backoff(&r.url, &upstream_headers);
+        }
         let mut response = Response::builder().status(status);
         for k in [
             "content-type",
@@ -908,6 +1030,7 @@ async fn proxy_upstream(
             "accept-ranges",
             "etag",
             "last-modified",
+            "retry-after",
         ] {
             if let Some(v) = upstream_headers.get(k) {
                 response = response.header(k, v);
@@ -998,7 +1121,15 @@ async fn proxy_upstream(
             ));
         }
         let base = manager.sessions.base.get().unwrap();
-        data = rewrite_hls(text, |raw, kind| {
+        let playlist_index = session.register(r.clone())?;
+        let is_vod = text.contains("#EXT-X-ENDLIST")
+            && !text.contains("#EXT-X-BYTERANGE")
+            && !text.contains("BYTERANGE=");
+        let mut plan = prefetch::PlaylistPlan {
+            is_vod,
+            ..Default::default()
+        };
+        data = rewrite_hls(text, |raw, kind, is_tag| {
             let url = final_url
                 .join(raw)
                 .map_err(|_| PluginError::invalid("HLS 子资源 URL 无效"))?;
@@ -1008,9 +1139,17 @@ async fn proxy_upstream(
                 kind: kind.into(),
                 ..r.clone()
             })?;
+            match (kind, is_tag) {
+                ("playlist", false) => plan.variants.push(index),
+                ("key", true) if plan.first_key.is_none() => plan.first_key = Some(index),
+                ("segment", true) if plan.first_map.is_none() => plan.first_map = Some(index),
+                ("segment", false) => plan.segments.push(index),
+                _ => {}
+            }
             Ok(format!("{base}/hpp/{id}/{index}?v={}", session.version))
         })?
         .into_bytes();
+        session.prefetch.record_playlist(playlist_index, plan);
         content_type = "application/vnd.apple.mpegurl".into();
     }
     if r.subtitle_format.as_deref() == Some("srt") {
@@ -1076,7 +1215,7 @@ fn bounded_response(
 }
 fn rewrite_hls(
     text: &str,
-    mut rewrite: impl FnMut(&str, &str) -> Result<String>,
+    mut rewrite: impl FnMut(&str, &str, bool) -> Result<String>,
 ) -> Result<String> {
     let uri = regex::Regex::new(r#"URI="([^"]*)""#).unwrap();
     let mut output = String::new();
@@ -1100,7 +1239,7 @@ fn rewrite_hls(
             for c in uri.captures_iter(line) {
                 let m = c.get(1).unwrap();
                 output.push_str(&line[last..m.start()]);
-                output.push_str(&rewrite(m.as_str(), kind)?);
+                output.push_str(&rewrite(m.as_str(), kind, true)?);
                 last = m.end();
             }
             output.push_str(&line[last..]);
@@ -1111,6 +1250,7 @@ fn rewrite_hls(
             output.push_str(&rewrite(
                 trimmed,
                 if next_playlist { "playlist" } else { "segment" },
+                false,
             )?);
             next_playlist = false;
         } else {

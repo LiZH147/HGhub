@@ -2,6 +2,39 @@ use hghub_hpp::{library::Library, model, PluginManager};
 use serde_json::json;
 
 #[test]
+fn completed_episodes_survive_rewatch_and_are_deleted_with_history() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("library.json");
+    let library = Library::open(path.clone()).unwrap();
+    let item = json!({"pluginId":"a","item":{"id":"show","title":"Show"}});
+    library.operation("put", &item).unwrap();
+
+    let mut progress = json!({
+        "pluginId":"a", "mediaId":"show", "playlistId":"main", "episodeId":"first",
+        "positionSec":95, "durationSec":100
+    });
+    library.operation("progress.set", &progress).unwrap();
+    assert_eq!(library.operation("list", &json!({})).unwrap()[0]["episodeProgress"][0]["completed"], false);
+
+    progress["completed"] = json!(true);
+    library.operation("progress.set", &progress).unwrap();
+    progress["completed"] = json!(false);
+    progress["positionSec"] = json!(5);
+    library.operation("progress.set", &progress).unwrap();
+
+    drop(library);
+    let library = Library::open(path).unwrap();
+    let entry = &library.operation("list", &json!({})).unwrap()[0];
+    assert_eq!(entry["episodeProgress"][0]["completed"], true);
+    assert_eq!(entry["lastProgress"]["positionSec"], 5);
+
+    library.operation("history.remove", &json!({"items":[{"pluginId":"a","mediaId":"show"}]})).unwrap();
+    let entry = &library.operation("list", &json!({})).unwrap()[0];
+    assert!(entry.get("episodeProgress").is_none());
+    assert!(entry.get("lastProgress").is_none());
+}
+
+#[test]
 fn selected_history_removal_preserves_other_sources_and_favorites() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("library.json");

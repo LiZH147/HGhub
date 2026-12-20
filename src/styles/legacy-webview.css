@@ -5,6 +5,7 @@ body { margin: 0; }
 
 @supports not (width: min(100%, 480px)) {
   .plat-android, .plat-ios { --sat: 12px !important; --sab: 16px !important; }
+  .plat-android { --sab: 0px !important; }
   .hpp-mobile-nav { padding: 5px 8px 5px; }
   .hpp-source-dialog.hpp-page { width: 100%; max-width: 850px; }
   .hpp-home-errors { width: calc(100% - 48px); max-width: 420px; }

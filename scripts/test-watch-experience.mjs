@@ -57,11 +57,199 @@ export async function testWatchExperience({ page, browser, dispatch, base, ui, r
   await page.locator(".hg-watch-title h1").click();
   await page.locator(".hg-watch-title p").click();
   assert.equal(await page.evaluate(()=>window.__HPP_TEST_WINDOW_COMMANDS__.filter(c=>c.endsWith("start_dragging")).length),2,"title and subtitle both drag exactly once");
+  // Dispatch on the page so a browser Back shortcut cannot navigate the test away.
+  const keyPassesThrough = (key, modifiers = {}) => page.evaluate(({key, modifiers}) =>
+    document.body.dispatchEvent(new KeyboardEvent("keydown", {key, ...modifiers, bubbles: true, cancelable: true})),
+  {key, modifiers});
+  assert(await keyPassesThrough("ArrowLeft", {altKey: true}), "Alt+Left remains available to the browser");
+  assert.equal(await keyPassesThrough("ArrowLeft"), false, "plain Left still seeks");
   for (const label of ["画中画", "锁定播放控制", "本地收藏", "取消本地收藏"]) { if(label.includes("收藏"))continue; assert(await button(shortcuts,label).isVisible()); }
   await button(page,"窗口置顶").click(); await button(page,"取消窗口置顶").waitFor();
   await button(page,"取消窗口置顶").click();
   assert.equal(await page.evaluate(()=>window.__HPP_TEST_WINDOW_COMMANDS__.filter(c=>c.endsWith("start_dragging")).length),2,"window action buttons do not drag");
   await shot(page, "desktop-playing");
+  /* 倍速菜单键盘交互：Esc 优先关菜单、焦点归还、方向键/Home/End、Space 不暂停、Tab 无死循环 */
+  const speedMenu = page.locator(".player-speed-menu");
+  const speedButton = page.getByRole("button", { name: "倍速", exact: true });
+  const focusedSpeedLabel = () => page.evaluate(() => (document.activeElement?.textContent || "").trim());
+  const focusedRole = () => page.evaluate(() => document.activeElement?.getAttribute("role"));
+  const focusTarget = () => page.evaluate(() => {
+    const el = document.activeElement;
+    if (!el) return null;
+    const style = getComputedStyle(el);
+    return {
+      label: el.getAttribute("aria-label") || (el.textContent || "").trim().slice(0, 20),
+      cls: String(el.className || ""),
+      inMenu: !!el.closest(".player-speed-menu"),
+      inInert: !!el.closest("[inert]"),
+      disabled: !!el.disabled,
+      tabIndex: el.tabIndex,
+      visible: style.visibility !== "hidden" && style.display !== "none" && el.getClientRects().length > 0,
+    };
+  });
+  const documentOrder = () => page.evaluate(() => {
+    const speed = document.querySelector('[aria-label="倍速"]'), active = document.activeElement;
+    if (!speed || !active || active === document.body) return null;
+    const pos = speed.compareDocumentPosition(active);
+    return pos & Node.DOCUMENT_POSITION_FOLLOWING ? "after" : pos & Node.DOCUMENT_POSITION_PRECEDING ? "before" : null;
+  });
+  // 鼠标点击前先移动指针唤醒控制条，避免"移动+点击"与 React 状态更新竞争。
+  const wakeControls = async () => {
+    await page.mouse.move(600, 700);
+    await page.waitForFunction(() => !document.querySelector(".player-root.is-idle"));
+    await page.waitForFunction(() => !document.querySelector(".desktop-controls")?.classList.contains("is-hidden"));
+  };
+  assert.equal(await speedButton.getAttribute("aria-haspopup"), "menu", "speed trigger exposes aria-haspopup");
+  assert.equal(await speedButton.getAttribute("aria-expanded"), "false");
+  const menuId = await speedButton.getAttribute("aria-controls");
+  assert.ok(menuId, "speed trigger exposes aria-controls");
+  await speedButton.focus();
+  await page.keyboard.press("Enter");
+  await speedMenu.waitFor();
+  assert.equal(await speedMenu.getAttribute("id"), menuId);
+  assert.equal(await speedButton.getAttribute("aria-expanded"), "true");
+  assert.equal(await focusedRole(), "menuitemradio", "opening the menu moves focus to the checked option");
+  assert.equal(await focusedSpeedLabel(), "正常");
+  const menuSrc = await page.locator("video").getAttribute("src");
+  await page.keyboard.press("ArrowDown");
+  assert.equal(await focusedSpeedLabel(), "1.25x");
+  await page.keyboard.press("ArrowUp");
+  assert.equal(await focusedSpeedLabel(), "正常");
+  await page.keyboard.press("ArrowUp");
+  assert.equal(await focusedSpeedLabel(), "0.75x", "ArrowUp moves towards slower options");
+  await page.keyboard.press("ArrowUp");
+  assert.equal(await focusedSpeedLabel(), "0.5x");
+  await page.keyboard.press("ArrowUp");
+  assert.equal(await focusedSpeedLabel(), "2x", "ArrowUp wraps to the last option");
+  await page.keyboard.press("ArrowDown");
+  assert.equal(await focusedSpeedLabel(), "0.5x", "ArrowDown wraps to the first option");
+  await page.keyboard.press("End");
+  assert.equal(await focusedSpeedLabel(), "2x");
+  await page.keyboard.press("Home");
+  assert.equal(await focusedSpeedLabel(), "0.5x");
+  const menuTime = await page.locator("video").evaluate(v => v.currentTime);
+  await page.keyboard.press("ArrowRight");
+  await page.waitForTimeout(250);
+  assert.ok(Math.abs(await page.locator("video").evaluate(v => v.currentTime) - menuTime) < 1, "ArrowRight inside the menu does not seek forward");
+  const timeBeforeLeft = await page.locator("video").evaluate(v => v.currentTime);
+  await page.keyboard.press("ArrowLeft");
+  await page.waitForTimeout(250);
+  assert.ok(Math.abs(await page.locator("video").evaluate(v => v.currentTime) - timeBeforeLeft) < 1, "ArrowLeft inside the menu does not seek backward");
+  assert.equal(await page.locator("video").getAttribute("src"), menuSrc, "menu arrows do not switch episodes");
+  for (let i = 0; i < 4; i++) await page.keyboard.press("ArrowDown");
+  assert.equal(await focusedSpeedLabel(), "1.5x");
+  await page.keyboard.press("Space");
+  await speedMenu.waitFor({ state: "detached" });
+  assert.equal(await page.locator("video").evaluate(v => v.playbackRate), 1.5, "Space selects the focused speed");
+  assert.equal(await page.locator("video").evaluate(v => v.paused), false, "Space inside the menu does not pause playback");
+  assert.equal(await page.evaluate(() => document.activeElement?.getAttribute("aria-label")), "倍速", "focus returns to the trigger after selection");
+  await page.keyboard.press("Enter");
+  await speedMenu.waitFor();
+  await page.keyboard.press("Escape");
+  await speedMenu.waitFor({ state: "detached" });
+  assert.equal(await page.locator(".mode-full").count(), 1, "Escape closes the speed menu without leaving playback");
+  assert.equal(await page.evaluate(() => document.activeElement?.getAttribute("aria-label")), "倍速", "Escape returns focus to the trigger");
+  await speedButton.focus();
+  await page.keyboard.press("Space");
+  await speedMenu.waitFor();
+  assert.equal(await focusedRole(), "menuitemradio", "Space opens the menu and moves focus into it");
+  await page.keyboard.press("Escape");
+  await speedMenu.waitFor({ state: "detached" });
+  await page.keyboard.press("Enter");
+  await speedMenu.waitFor();
+  await page.waitForTimeout(3200);
+  assert.equal(await page.evaluate(() => getComputedStyle(document.querySelector(".desktop-controls")).opacity), "1", "focused controls stay visible after the auto-hide delay");
+  assert.equal(await speedMenu.isVisible(), true, "speed menu survives the auto-hide delay");
+  await page.keyboard.press("Escape");
+  await speedMenu.waitFor({ state: "detached" });
+  await page.keyboard.press("Enter");
+  await speedMenu.waitFor();
+  await page.keyboard.press("Tab");
+  await speedMenu.waitFor({ state: "detached" });
+  const tabTarget = await focusTarget();
+  assert.equal(tabTarget.inMenu, false, "Tab focus leaves the menu");
+  assert.equal(tabTarget.inInert, false, "Tab focus skips inert subtrees");
+  assert.equal(tabTarget.disabled, false, "Tab focus skips disabled controls");
+  assert.ok(tabTarget.tabIndex >= 0, "Tab focus skips negative tabindex elements");
+  assert.equal(tabTarget.visible, true, "Tab focus lands on a visible element");
+  assert.match(tabTarget.cls, /player-control/, "Tab focus stays in the player control bar");
+  assert.match(tabTarget.label, /静音|开启声音/, "Tab focus moves to the next control after the trigger");
+  assert.equal(await documentOrder(), "after", "Tab focus target follows the trigger in document order");
+  await speedButton.focus();
+  await page.keyboard.press("Enter");
+  await speedMenu.waitFor();
+  await page.keyboard.press("Shift+Tab");
+  await speedMenu.waitFor({ state: "detached" });
+  const shiftTabTarget = await focusTarget();
+  assert.equal(shiftTabTarget.inMenu, false, "Shift+Tab focus leaves the menu");
+  assert.equal(shiftTabTarget.inInert, false, "Shift+Tab focus skips inert subtrees");
+  assert.equal(shiftTabTarget.disabled, false, "Shift+Tab focus skips disabled controls");
+  assert.ok(shiftTabTarget.tabIndex >= 0, "Shift+Tab focus skips negative tabindex elements");
+  assert.equal(shiftTabTarget.visible, true, "Shift+Tab focus lands on a visible element");
+  assert.match(shiftTabTarget.cls, /player-control/, "Shift+Tab focus stays in the player control bar");
+  assert.match(shiftTabTarget.label, /下一集|上一集|播放|暂停/, "Shift+Tab focus moves to the previous control before the trigger");
+  assert.equal(await documentOrder(), "before", "Shift+Tab focus target precedes the trigger in document order");
+  await wakeControls();
+  await speedButton.click();
+  await speedMenu.waitFor();
+  await page.locator("video").click({ position: { x: 500, y: 260 } });
+  await speedMenu.waitFor({ state: "detached" });
+  if (await page.locator("video").evaluate(v => v.paused)) await page.locator("video").click({ position: { x: 500, y: 260 } });
+  assert.equal(await page.locator("video").evaluate(v => v.paused), false, "outside click closes the menu and playback continues");
+  await speedButton.focus();
+  await page.keyboard.press("Enter");
+  await speedMenu.waitFor();
+  await page.keyboard.press("Home");
+  await page.keyboard.press("ArrowDown");
+  await page.keyboard.press("ArrowDown");
+  await page.keyboard.press("Enter");
+  await speedMenu.waitFor({ state: "detached" });
+  assert.equal(await page.locator("video").evaluate(v => v.playbackRate), 1, "speed restored for later checks");
+  /* 自动隐藏回归：鼠标点击产生的焦点不能让控制条常驻；键盘可见焦点期间保持可见 */
+  const controlsOpacity = () => page.evaluate(() => getComputedStyle(document.querySelector(".desktop-controls")).opacity);
+  const controlsIdle = () => page.evaluate(() => !!document.querySelector(".player-root.is-idle"));
+  const activeFocusVisible = () => page.evaluate(() => !!document.activeElement?.matches?.(":focus-visible"));
+  await wakeControls();
+  await page.locator(".desktop-controls").getByRole("button", { name: "暂停", exact: true }).click();
+  await page.locator(".desktop-controls").getByRole("button", { name: "播放", exact: true }).click();
+  assert.equal(await page.locator("video").evaluate(v => v.paused), false);
+  assert.equal(await activeFocusVisible(), false, "mouse-focused play button is not :focus-visible");
+  await page.waitForTimeout(3400);
+  assert.equal(await controlsIdle(), true, "controls go idle after mouse interaction");
+  assert.equal(await controlsOpacity(), "0", "controls auto-hide after clicking play with the mouse");
+  await wakeControls();
+  await page.locator(".player-volume .player-control").click();
+  assert.equal(await activeFocusVisible(), false, "mouse-focused mute button is not :focus-visible");
+  await page.waitForTimeout(3400);
+  assert.equal(await controlsIdle(), true, "controls go idle after clicking mute with the mouse");
+  assert.equal(await controlsOpacity(), "0", "controls auto-hide after clicking mute with the mouse");
+  await wakeControls();
+  await page.locator(".player-volume .player-control").click();
+  await page.waitForTimeout(3400);
+  assert.equal(await controlsIdle(), true, "mouse focus still lets the controls go idle");
+  assert.equal(await controlsOpacity(), "0", "controls auto-hide even though the mute button keeps DOM focus");
+  await page.keyboard.press("Tab");
+  await page.waitForTimeout(450);
+  assert.equal(await controlsOpacity(), "1", "keyboard focus brings the hidden controls back");
+  assert.equal(await activeFocusVisible(), true, "keyboard focus is :focus-visible");
+  await speedButton.focus();
+  await page.keyboard.press("Enter");
+  await speedMenu.waitFor();
+  await page.waitForTimeout(3300);
+  assert.equal(await controlsIdle(), true, "idle timer still fires while the speed menu is open");
+  assert.equal(await controlsOpacity(), "1", "controls stay visible during keyboard menu use");
+  assert.equal((await focusTarget()).inMenu, true, "keyboard focus stays inside the speed menu");
+  await page.keyboard.press("Escape");
+  await speedMenu.waitFor({ state: "detached" });
+  // 键盘 -> 鼠标：鼠标点击重新产生非 focus-visible 焦点后，应恢复自动隐藏
+  await wakeControls();
+  await page.locator(".player-volume .player-control").click();
+  assert.equal(await activeFocusVisible(), false, "mouse click clears :focus-visible");
+  await page.waitForTimeout(3400);
+  assert.equal(await controlsIdle(), true, "controls go idle after switching from keyboard to mouse");
+  assert.equal(await controlsOpacity(), "0", "controls auto-hide after switching from keyboard to mouse");
+  await wakeControls();
+  await page.locator(".player-volume .player-control").click();
   await button(page, "更多").click();
   await button(page, "画质与线路").click();
   await button(page, "刷新播放").waitFor();
@@ -71,6 +259,9 @@ export async function testWatchExperience({ page, browser, dispatch, base, ui, r
   await button(page, "更多").click();
   await shot(page, "desktop-more");
   await button(page.locator(".hg-more-menu"), "锁定播放控制").click();
+  assert(await keyPassesThrough("c", {ctrlKey: true}), "locking playback preserves Ctrl+C");
+  assert(await keyPassesThrough("c", {metaKey: true}), "locking playback preserves Command+C");
+  assert.equal(await keyPassesThrough("ArrowLeft"), false, "the lock still blocks plain Left");
   await button(page, "解锁播放控制").click();
   await button(page, "选集").click();
   await button(page, "第2集").click();
@@ -79,10 +270,24 @@ export async function testWatchExperience({ page, browser, dispatch, base, ui, r
   await page.locator("video").hover();
   await button(page, "全屏").click();
   await page.waitForFunction(() => !!document.fullscreenElement);
+  /* 全屏内 Esc 优先关闭倍速菜单，不退出全屏 */
+  await page.locator("video").hover();
+  await button(page, "倍速").focus();
+  await page.keyboard.press("Enter");
+  await page.locator(".player-speed-menu").waitFor();
+  await page.keyboard.press("Escape");
+  await page.locator(".player-speed-menu").waitFor({ state: "detached" });
+  assert.equal(await page.evaluate(() => !!document.fullscreenElement), true, "Escape closes the speed menu before exiting fullscreen");
   await button(page, "退出全屏").click();
   await button(page, "返回").click();
   await page.locator(".mode-preview").waitFor();
   assert.equal(await details(page).count(), 0, "exit returns directly to home");
+  /* 播放页卸载后不残留返回处理器：插件中心按 Esc 应正常退栈回首页 */
+  await page.getByRole("navigation", { name: "主导航" }).getByRole("button", { name: "插件中心", exact: true }).click();
+  await page.getByRole("heading", { name: "插件中心", exact: true }).waitFor();
+  await page.keyboard.press("Escape");
+  await page.locator(".mode-preview").waitFor({ timeout: 5000 });
+  assert.equal(await page.locator(".player-speed-menu").count(), 0, "unmounted player leaves no speed menu behind");
   await page.getByRole("navigation", { name: "主导航" }).getByRole("button", { name: "分类", exact: true }).click();
   await page.locator(".legacy-row-card").first().click();
   await details(page).waitFor();

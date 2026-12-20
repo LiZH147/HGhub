@@ -182,7 +182,7 @@
 .hpp-picker-list{display:grid;grid-template-columns:minmax(0,1fr);gap:4px;max-height:320px;overflow:auto;margin-bottom:20px}
 .hpp-picker-list label{display:flex;align-items:center;gap:12px;padding:12px 5px;cursor:pointer}
 .hpp-picker-list label>span:nth-child(2){flex:1;min-width:0}
-.hpp-picker-list strong{font-size:13px}
+.hpp-picker-list strong{display:block;font-size:13px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .hpp-picker-list small{display:block;font-size:10px;color:var(--p-mut);margin-top:5px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .hpp-picker-list input{width:16px;height:16px;accent-color:var(--p-primary)}
 .hpp-source-picker footer{display:flex;justify-content:space-between;gap:12px;border-top:1px solid #8882;padding-top:16px}

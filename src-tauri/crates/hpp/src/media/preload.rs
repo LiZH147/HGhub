@@ -29,6 +29,15 @@ impl Cache {
             token.cancel();
         }
     }
+    pub(super) fn has_full_cached(&self, resource: usize, policy: (u64, bool)) -> bool {
+        let entries = self.entries.lock().unwrap();
+        entries.iter().any(|e| {
+            e.resource == resource
+                && e.request_range.is_none()
+                && e.at.elapsed() < Duration::from_secs(120)
+                && e.policy == policy
+        })
+    }
 }
 
 fn content_range(value: &str) -> Option<(u64, u64, u64)> {

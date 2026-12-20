@@ -202,3 +202,77 @@ async fn reject_invalid_modules_and_incompatible_requirements() {
     assert!(model::version("1.2.bad").is_err());
     assert!(model::version("01.2.3").is_err());
 }
+
+/// #131：用户取消同步自旋调用只重建运行时，不得计入连续故障次数。
+#[tokio::test]
+async fn repeated_cancelled_spin_calls_do_not_stop_plugin() {
+    let dir = tempfile::tempdir().unwrap();
+    let manager = Arc::new(PluginManager::open(dir.path().into()).unwrap());
+    manager.import_code(SOURCE.into(), None, false).await.unwrap();
+    for i in 0..3 {
+        let m = manager.clone();
+        let id = format!("spin-{i}");
+        let spawned = id.clone();
+        let spin = tokio::spawn(async move {
+            m.call(
+                "fixture.source",
+                "search.search",
+                json!({"query":"spin"}),
+                spawned,
+            )
+            .await
+        });
+        tokio::time::sleep(Duration::from_millis(30)).await;
+        manager.cancel(&id).await;
+        let err = tokio::time::timeout(Duration::from_secs(4), spin)
+            .await
+            .unwrap()
+            .unwrap()
+            .unwrap_err();
+        assert_eq!(err.code, "CANCELLED");
+    }
+    let after = manager
+        .call(
+            "fixture.source",
+            "search.search",
+            json!({"query":"fast"}),
+            "after".into(),
+        )
+        .await;
+    assert_eq!(
+        after.expect("取消不应停用插件")["items"][0]["title"],
+        "fast"
+    );
+}
+
+/// #131：真正的同步执行超时仍按连续故障计数，三次后停用插件。
+#[tokio::test]
+async fn three_genuine_sync_faults_still_stop_the_plugin() {
+    let dir = tempfile::tempdir().unwrap();
+    let manager = Arc::new(PluginManager::open(dir.path().into()).unwrap());
+    manager.import_code(SOURCE.into(), None, false).await.unwrap();
+    for i in 0..3 {
+        let err = manager
+            .call(
+                "fixture.source",
+                "search.search",
+                json!({"query":"spin"}),
+                format!("fault-{i}"),
+            )
+            .await
+            .unwrap_err();
+        assert_eq!(err.code, "TIMEOUT");
+    }
+    assert!(
+        manager
+            .call(
+                "fixture.source",
+                "search.search",
+                json!({"query":"fast"}),
+                "final".into(),
+            )
+            .await
+            .is_err(),
+        "三次真实同步故障后插件应停用"
+    );
+}

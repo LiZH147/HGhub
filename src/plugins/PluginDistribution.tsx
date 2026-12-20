@@ -5,6 +5,7 @@ import type { PluginFailure } from "./protocol";
 import { usePluginRequests } from "./usePluginRequests";
 import { useHost } from "./HostContext";
 import { platform } from "../environment";
+import { compareVersions } from "../appUpdates";
 
 interface ImportItem {
   key: string; id: string; name: string; description: string; version: string; source: string;
@@ -15,9 +16,12 @@ interface Outcome { key: string; id: string; plugin?: InstalledPlugin; error?: P
 interface UpdateStatus { id: string; status: "current" | "available" | "failed" | "noSource"; error?: PluginFailure }
 const newer = (next: string, current?: string) => {
   if (!current) return true;
-  const a = next.split(".").map(Number), b = current.split(".").map(Number);
-  for (let i = 0; i < 3; i++) if ((a[i] || 0) !== (b[i] || 0)) return (a[i] || 0) > (b[i] || 0);
-  return false;
+  try { return compareVersions(next, current) > 0; }
+  catch {
+    const a = next.split(".").map(Number), b = current.split(".").map(Number);
+    for (let i = 0; i < 3; i++) if ((a[i] || 0) !== (b[i] || 0)) return (a[i] || 0) > (b[i] || 0);
+    return false;
+  }
 };
 
 export default function PluginDistribution({ plugins, reload }: { plugins: InstalledPlugin[]; reload: () => Promise<void> }) {

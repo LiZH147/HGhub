@@ -22,6 +22,9 @@
 
 启动与片库偏好专项：先运行 `cargo build --manifest-path src-tauri/crates/hpp/Cargo.toml --example dev_host`，再运行 `node scripts/test-plugins.mjs --preferences`。检查启动页面持久化、非首页启动不请求首页媒体、关闭自动播放后的手动启动、空首页来源、分类列数与宽度上限，以及勾选删除历史。`cargo test --manifest-path src-tauri/crates/hpp/Cargo.toml --test content_library` 检查删除整批校验、落盘恢复、跨来源隔离和收藏保留。若设置了 `CARGO_TARGET_DIR`，构建与浏览器测试应使用同一值。
 
+续播专项：在已有 dev_host 构建上运行 `node scripts/test-plugins.mjs --resume-progress`。检查首页直接入口保存的进度能从「历史」续播：播放记录中的分集并从保存位置继续，包括该分集不在首个播放列表的作品。
+同一专项也覆盖播放列表改名后的历史续播、新列表已有进度、直接入口有更新的进度，以及旧列表仍存在、其他列表尚未加载完、分集重复和分集已下架时的行为。
+
 目录导入专项：`cargo test --manifest-path src-tauri/crates/hpp/Cargo.toml --test distribution --test automatic_updates` 覆盖不透明 URI 适配、只读取勾选条目、身份不符、错误隔离、预览取消及更新回归。运行 `node scripts/sync-android-network.mjs` 后，在 `src-tauri/gen/android` 执行 `./gradlew.bat :app:testX86_64DebugUnitTest -x :app:rustBuildX86_64Debug` 验证 Android 中文/编码/子目录路径及越界拒绝。设备另验系统授权、取消选择、不同文件提供者、重启后重新授权和保留数据安装。
 
 日志/卸载专项：`cargo test --manifest-path src-tauri/crates/hpp/Cargo.toml --lib native::logs` 检查 240 行/分钟、2000 行保留、单行含 details 的 2 KiB 限制与丢弃计数；`cargo test --manifest-path src-tauri/crates/hpp/Cargo.toml --test log_limits` 检查插件日志、校验告警和业务错误共用限额。`cargo test --manifest-path src-tauri/crates/hpp/Cargo.toml --lib runtime::lifecycle_tests` 检查正常卸载通知、禁止 I/O、抛错/死循环/挂起 Promise 的停用耗时，以及中断运行时跳过通知。
@@ -50,6 +53,8 @@ pnpm docs:test
 ```
 
 浏览器套件使用真实 Rust/QuickJS 和生产 React，仅用 stdio 代替 Tauri IPC；媒体由本地合成。它不等于原生窗口或实际站点验收。测试期间不要重建 Windows dev_host.exe。
+
+`pnpm test:unit`（`pnpm build` 已包含）依次执行 `tests/` 下全部 `*.test.ts`：观看状态、返回拦截、播放选择；任一文件非零即整体失败。它们只走纯 TypeScript 逻辑与内存假宿主，不代表原生窗口或实际站点验收。
 
 播放体验可单独运行 `pnpm test:experience`（或在已有 dev_host 构建上运行 `node scripts/test-plugins.mjs --experience`）。覆盖首页轻量预览、详情确认、选集分页、预览会话接续、桌面全窗口播放、移动端控制和退出恢复；分类、搜索、收藏及历史入口应先显示详情，不自动播放。截图输出到 `output/playwright/watch-experience/`。原有搜索、设置和移动手势回归运行 `pnpm test:frontend`。
 

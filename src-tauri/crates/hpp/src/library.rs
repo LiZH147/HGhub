@@ -74,7 +74,23 @@ impl Library {
             .map_err(|_| PluginError::internal("片库锁不可用"))?;
         let mut data = lock.clone();
         let out = match action {
-            "list" => json!(data.entries.values().collect::<Vec<_>>()),
+            "list" => {
+                let mut entries = data.entries;
+                for progress in data.progress.values() {
+                    let Some(plugin) = progress["pluginId"].as_str() else { continue };
+                    let Some(media) = progress["mediaId"].as_str() else { continue };
+                    if let Some(entry) = entries.get_mut(&key(&[plugin, media])) {
+                        let value = entry.as_object_mut().unwrap().entry("episodeProgress")
+                            .or_insert_with(|| json!([]));
+                        value.as_array_mut().unwrap().push(json!({
+                            "playlistId": progress["playlistId"],
+                            "episodeId": progress["episodeId"],
+                            "completed": progress["completed"] == true
+                        }));
+                    }
+                }
+                return Ok(json!(entries.values().collect::<Vec<_>>()));
+            }
             "get" => data
                 .entries
                 .get(&key(&[ident(p, "pluginId")?, ident(p, "mediaId")?]))
@@ -172,13 +188,19 @@ impl Library {
                 if let Some(v) = p.get("durationSec") {
                     progress["durationSec"] = v.clone();
                 }
+                let progress_id = progress_key(p)?;
+                let completed = flag(p, "completed")?.unwrap_or(false)
+                    || data.progress.get(&progress_id).is_some_and(|old| old["completed"] == true);
+                if completed {
+                    progress["completed"] = json!(true);
+                }
                 if let Some(e) = data.entries.get_mut(&k) {
                     e["lastProgress"] = progress.clone();
                     e["updatedAt"] = json!(now());
                 } else {
                     return Err(PluginError::invalid("请先保存片库条目"));
                 }
-                data.progress.insert(progress_key(p)?, progress.clone());
+                data.progress.insert(progress_id, progress.clone());
                 progress
             }
             "progress.get" => data

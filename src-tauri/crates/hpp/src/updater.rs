@@ -197,18 +197,29 @@ impl PluginManager {
         Ok(self.update_state())
     }
     pub async fn refresh_update_state(&self) -> Result<UpdateState> {
-        let plugins = self.list().await;
+        // Only id/version are needed here; skip spawning JS workers via list().
+        let plugins = {
+            let map = self.plugins.read().await;
+            let mut out = Vec::with_capacity(map.len());
+            for plugin in map.values() {
+                let p = plugin.lock().await;
+                out.push((p.entry.meta.id.clone(), p.entry.meta.version.clone()));
+            }
+            out
+        };
         let mut next = self.updater.data.lock().unwrap().items.clone();
         let mut removed = vec![];
         for item in next.values_mut() {
-            let plugin = plugins.iter().find(|p| p.meta.id == item.id);
-            if plugin.is_none() {
-                removed.push(item.id.clone());
-            } else if matches!(item.status.as_str(), "available" | "deferred")
-                && model::version(&plugin.unwrap().meta.version)? >= model::version(&item.version)?
-            {
-                item.status = "current".into();
-                item.error = None;
+            let plugin = plugins.iter().find(|(id, _)| *id == item.id);
+            match plugin {
+                None => removed.push(item.id.clone()),
+                Some((_, version)) if matches!(item.status.as_str(), "available" | "deferred")
+                    && model::version(version)? >= model::version(&item.version)? =>
+                {
+                    item.status = "current".into();
+                    item.error = None;
+                }
+                Some(_) => {}
             }
         }
         for id in removed {
@@ -288,7 +299,16 @@ impl PluginManager {
             return Ok(self.update_state());
         };
         if self.updater.policy().check_on_startup {
-            let ids = self.list().await.into_iter().map(|p| p.meta.id).collect();
+            // Update checks only need plugin ids/origins; a full list() would
+            // spawn every JS worker again and block the home screen.
+            let ids = {
+                let plugins = self.plugins.read().await;
+                let mut ids = Vec::with_capacity(plugins.len());
+                for plugin in plugins.values() {
+                    ids.push(plugin.lock().await.entry.meta.id.clone());
+                }
+                ids
+            };
             let (items, _) = self.collect_updates(ids, request_id, true).await?;
             self.capture_updates(&items).await?;
         }

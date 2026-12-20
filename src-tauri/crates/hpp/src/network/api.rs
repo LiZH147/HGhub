@@ -122,7 +122,7 @@ impl Network {
             None
         };
         self.check_cooldown(host)?;
-        let client = self.client(&outgoing.target, cancel).await?;
+        let (client, _origin_guard) = self.client(&outgoing.target, cancel).await?;
         let mut request = client
             .request(outgoing.method, outgoing.target.clone())
             .headers(outgoing.headers);

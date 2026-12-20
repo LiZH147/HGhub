@@ -22,17 +22,25 @@ function mergeComments(old: Comment[], added: Comment[]) {
 }
 function CommentList({ plugin, target, onUnsupported }: { plugin: InstalledPlugin; target: CommentTarget; onUnsupported?: () => void }) {
   const request = usePluginRequests(), epoch = useRef(0), lock = useRef(false);
-  const [page, setPage] = useState<Page<Comment> | null>(null), [error, setError] = useState("");
+  const consumed = useRef(new Set<string>());
+  const [page, setPage] = useState<Page<Comment> | null>(null), [error, setError] = useState(""), [warning, setWarning] = useState("");
   const [loading, setLoading] = useState(false), [sending, setSending] = useState(false), [unsupported, setUnsupported] = useState(false), [canSend, setCanSend] = useState(true), [text, setText] = useState("");
   const failure = (e: unknown) => {
     if ((e as { code?: string })?.code === "UNSUPPORTED") { setUnsupported(true); onUnsupported?.(); }
     else if ((e as { code?: string })?.code !== "CANCELLED") setError(pluginError(e));
   };
   const load = async (cursor?: string) => {
+    if (cursor !== undefined && consumed.current.has(cursor)) return;
     const n = ++epoch.current; setLoading(true); setError("");
     try {
       const result = await request<Page<Comment>>("call", { id: plugin.meta.id, method: "comments.list", args: { target, cursor, limit: 30 } });
-      if (n === epoch.current) setPage(old => ({ ...result, next: cursor && result.next === cursor ? null : result.next, items: cursor && old ? mergeComments(old.items, result.items) : result.items }));
+      if (n !== epoch.current) return;
+      if (cursor === undefined) consumed.current.clear();
+      else consumed.current.add(cursor);
+      const repeated = cursor !== undefined && result.next != null && consumed.current.has(result.next);
+      const next = repeated ? null : result.next;
+      setWarning(repeated ? "来源返回了重复分页游标，已停止继续加载。" : "");
+      setPage(old => ({ ...result, next, items: cursor !== undefined && old ? mergeComments(old.items, result.items) : result.items }));
     } catch (e) { if (n === epoch.current) failure(e); }
     finally { if (n === epoch.current) setLoading(false); }
   };
@@ -56,6 +64,7 @@ function CommentList({ plugin, target, onUnsupported }: { plugin: InstalledPlugi
       {page?.items.map(comment => <CommentRow key={comment.id} plugin={plugin} comment={comment}/>)}
       {loading && <p role="status">正在读取评论…</p>}{!loading && page && !page.items.length && <p className="hpp-muted">还没有评论。</p>}
       {page?.next && <button disabled={loading || sending} onClick={() => void load(page.next || undefined)}>更多评论</button>}
+      {warning && <p role="status" className="hpp-muted">{warning}</p>}
       {!page && !loading && error && <button onClick={() => void load()}>重试评论</button>}
       {canSend && plugin.methods.includes("comments.send") && <form className="hpp-comment-compose" onSubmit={e => { e.preventDefault(); void send(); }}>
         <label>写{target.kind === "replies" ? "回复" : "评论"}<textarea aria-label={target.kind === "replies" ? "回复内容" : "评论内容"} value={text} maxLength={5000} required disabled={sending} onChange={e => setText(e.target.value)}/></label>

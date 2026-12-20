@@ -1,0 +1,23 @@
+.hg-watch-badge {
+  display: inline-block;
+  padding: 2px 5px;
+  border-radius: 4px;
+  background: #20252e;
+  color: #fff;
+  font-size: 10px;
+  font-weight: 600;
+  line-height: 1.25;
+  white-space: nowrap;
+}
+.hg-watch-badge[data-watch-status="completed"] {
+  background: #216144;
+}
+.hg-watch-badge--poster {
+  position: absolute;
+  z-index: 1;
+  bottom: 6px;
+  left: 6px;
+}
+.hg-watch-badge--episode {
+  margin-inline-start: 3px;
+}

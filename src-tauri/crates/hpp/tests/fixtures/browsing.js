@@ -1,5 +1,5 @@
 // Original paged content for viewport, ordering and query-cancellation regressions.
-export const meta = { id: "__PLUGIN_ID__", name: "__PLUGIN_NAME__", version: "1.0.0", protocol: 1 };
+export const meta = { id: "__PLUGIN_ID__", name: "__PLUGIN_NAME__", version: "1.0.0", protocol: 1, allowInsecureHttp: true };
 export default function(hg) {
   const remember = (method, args) => hg.storage.set("call:" + hg.crypto.randomUUID(), { method, args });
   const items = (prefix, start, count) => Array.from({ length: count }, (_, n) => ({ id: prefix + ":" + (start + n), title: meta.name + " · " + prefix + " · " + (start + n), type: "short", year: 2026 }));
@@ -30,7 +30,22 @@ export default function(hg) {
     search: {
       async search(args) {
         if (args.query === "slow") await new Promise(resolve => setTimeout(resolve, 600));
-        if (args.query === "partial" && meta.id.endsWith("-b")) throw new hg.PluginError("NETWORK", "虚构单源搜索失败");
+        if (args.query === "partial") {
+          await remember("search.search", args);
+          if (meta.id.endsWith("-b")) {
+            const attempts = (await hg.storage.get("partialAttempts")) ?? 0;
+            await hg.storage.set("partialAttempts", attempts + 1);
+            if (attempts < 2) {
+              const response = await hg.http.fetch({
+                url: "__FIXTURE_BASE__/search-not-found", headers: { "x-fixture-token": "local-fixture" },
+              });
+              throw new hg.PluginError("UPSTREAM_ERROR", `上游返回 HTTP ${response.status}`);
+            }
+          }
+          if (meta.id.endsWith("-c")) throw new hg.PluginError("TIMEOUT", "等待来源响应超时");
+          return { items: items("搜索partial", 0, 1), next: null };
+        }
+        if (args.query === "mixed" && meta.id.endsWith("-c")) throw new hg.PluginError("TIMEOUT", "等待来源响应超时");
         return page("search.search", args, "搜索" + args.query);
       },
     },

@@ -6,6 +6,7 @@ export default function PlaybackLock({ active, onUnlock }: { active: boolean; on
   useEffect(() => {
     if (!active) return;
     const block = (e: KeyboardEvent) => {
+      if (e.altKey || e.ctrlKey || e.metaKey) return;
       const target = e.target as HTMLElement | null;
       if (target?.closest("input, textarea, [contenteditable='true'], [data-playback-unlock]")) return;
       const key = e.key.length === 1 ? e.key.toLowerCase() : e.key;
