@@ -1,6 +1,6 @@
 [package]
 name = "huangguo-client"
-version = "0.0.9"
+version = "0.0.11"
 description = "HGhub · 插件视频播放器"
 authors = ["HGhub"]
 license = "PolyForm-Noncommercial-1.0.0"
@@ -60,6 +60,9 @@ objc2-app-kit = { version = "0.3", default-features = false, features = [
   "NSWindow",
 ] }
 objc2-foundation = { version = "0.3", default-features = false, features = ["std", "NSGeometry"] }
+
+[target.'cfg(target_os = "ios")'.dependencies]
+objc2 = "0.6"
 
 # Avoid invalid incremental object references on filesystems without hard links.
 [profile.dev]

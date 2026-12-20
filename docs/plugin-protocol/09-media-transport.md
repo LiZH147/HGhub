@@ -54,6 +54,7 @@ HLS/DASH 清单引用的子资源继承清单提供者及变换配置，不因 C
 - 按播放器需要转发 GET/HEAD 与 Range/If-Range，并保留正确的 200/206/416 语义。
 - 转发或正确重算 Content-Type、Content-Length、Content-Range、Accept-Ranges；不得固定伪造为 200 或 bytes。
 - 上游忽略 Range 时按其实际响应处理，不把完整响应标记为局部响应；离开播放及时取消上游传输。
+- 上游发出响应头和部分 body 后静默（连接未断但不再有新字节）时，按有界空闲超时结束该次传输，让播放器按网络错误重试；不把响应体无限保持打开，也不因此长期占用传输名额。
 
 HLS 代理必须处理主清单与媒体清单，至少覆盖子播放列表、音频/字幕清单、分片、KEY/SESSION-KEY、MAP，
 以及支持低延迟播放时的 PART/PRELOAD-HINT。所有 URI 以该清单重定向后的最终地址解析，
@@ -116,6 +117,10 @@ HLS 与可播放的 progressive 是核心播放路径，DASH、ASS 渲染、后�
 
 至少验证：带头图片、Cookie 媒体、HLS 多级清单与密钥、MP4 拖动、字幕、地址刷新、取消，
 以及确实声明的 DASH/分片变换。每个目标平台都要验证从本地会话地址到实际播放器的完整链路。
+
+Linux 的 WebView MSE 在 seek 之后可能因底层 gst-libav 的 H.264 解码器失败而使 MediaSource 作废；
+宿主默认将 OpenH264 的优先级调至 gst-libav 之上，并为两个 VA-API 解码器
+（`vah264dec`、`vaapih264dec`）设置更高的优先级。用户在 `GST_PLUGIN_FEATURE_RANK` 中指定的同名排名优先。
 
 应用进入后台时，宿主可在平台许可范围内保留活跃媒体会话，按需调用插件刷新、变换或回报进度。
 没有媒体任务时不运行插件；系统真正挂起进程后不承诺 JS、网络或定时器继续执行。
