@@ -1,18 +1,16 @@
-import { useEffect, useRef, useState } from "react";
+import { lazy, Suspense, useEffect, useRef, useState } from "react";
 import { useStore, type Tab } from "./store";
 import { isMobile } from "./environment";
 import { DesktopRail, DesktopTitleBar } from "./components/DesktopChrome";
 import ResizeHandles from "./components/ResizeHandles";
-import Plugins from "./pages/Plugins";
-import { HostProvider, useHost } from "./plugins/HostContext";
-import { BrowseFrame, PluginRecommendations, PluginCategory, PluginSearch } from "./plugins/BrowsePages";
 import PluginMediaDetail from "./plugins/PluginMediaDetail";
+import { HostProvider, useHost } from "./plugins/HostContext";
+import FeedPage from "./plugins/FeedPage";
+import { BrowseFrame, PluginRecommendations, PluginCategory, PluginSearch } from "./plugins/BrowsePages";
 import LibraryPage from "./plugins/LibraryPage";
-import ApplicationSettings from "./plugins/ApplicationSettings";
 import SectionPage from "./plugins/SectionPage";
 import LivePage from "./plugins/LivePage";
 import ArticlePage, { ArticleList } from "./plugins/ArticlePage";
-import FeedPage from "./plugins/FeedPage";
 import type { SourceStart } from "./plugins/sourceMatching";
 import { pendingUpdates } from "./plugins/updateClient";
 import "./plugins/plugins.css";
@@ -25,6 +23,11 @@ import ImmersiveHome from "./plugins/ImmersiveHome";
 import { runBack } from "./back";
 import { addPluginListener, invoke } from "@tauri-apps/api/core";
 import { IHome, IHomeF, ISearch, IGrid, IGridF, IUser, IUserF } from "./icons";
+
+// 二级页面按路由拆包：设置与插件中心只在真正打开时下载并解析。
+// 作品详情与动态流被首页/插件复用，静态导入让它们继续留在主包里。
+const Plugins = lazy(() => import("./pages/Plugins"));
+const ApplicationSettings = lazy(() => import("./plugins/ApplicationSettings"));
 export default function App() { return <HostProvider><Application/></HostProvider>; }
 function Application() {
   const app=useStore(),host=useHost(),[collapsed,setCollapsed]=useState(false),top=app.stack[app.stack.length-1];
@@ -50,7 +53,7 @@ function Application() {
       </div>
       <div className="absolute inset-0" inert={!!top} hidden={app.tab==="home"} style={{bottom:isMobile&&!top?`calc(${tabH}px + var(--sab, 0px))`:0}}>{app.tab!=="home"&&(!top||top.kind==="media")&&(app.tab==="category"?<PluginCategory open={open} manage={manage} openContent={(kind,pluginId)=>app.push({kind,pluginId})}/>:app.tab==="search"?<PluginSearch open={open} manage={manage}/>:<LibraryPage open={open} manage={manage} settings={()=>app.push({kind:"settings"})}/>)}</div>
       {app.stack.map((page,i)=><div key={page.key} className={`absolute inset-0 ${page.kind==="media"?"":"bg-bg"} ${i===app.stack.length-1?"z-30":i===app.stack.length-2&&top?.kind==="media"&&!app.watching?"pointer-events-none":"invisible pointer-events-none"}`}>
-        {page.kind==="plugins"?<Plugins onBack={app.pop} focusId={page.focusId} importLocation={page.importLocation}/>:page.kind==="settings"?<ApplicationSettings onBack={app.pop}/>:page.kind==="section"?<SectionRoute {...page} open={open} onBack={app.pop}/>:page.kind==="media"?<MediaPage pluginId={page.pluginId} mediaId={page.mediaId} start={page.start} onBack={app.pop} manage={manage} active={i===app.stack.length-1} onSwitch={(pluginId,mediaId,start)=>app.replace({kind:"media",pluginId,mediaId,start})}/>:<ContentRoute page={page} active={i===app.stack.length-1}/>}
+        {page.kind==="plugins"?<Suspense fallback={null}><Plugins onBack={app.pop} focusId={page.focusId} importLocation={page.importLocation}/></Suspense>:page.kind==="settings"?<Suspense fallback={null}><ApplicationSettings onBack={app.pop}/></Suspense>:page.kind==="section"?<SectionRoute {...page} open={open} onBack={app.pop}/>:page.kind==="media"?<MediaPage pluginId={page.pluginId} mediaId={page.mediaId} start={page.start} onBack={app.pop} manage={manage} active={i===app.stack.length-1} onSwitch={(pluginId,mediaId,start)=>app.replace({kind:"media",pluginId,mediaId,start})}/>:<ContentRoute page={page} active={i===app.stack.length-1}/>}
       </div>)}
       {host.authPrompt&&<div className="hpp-global-auth" role="status"><span>{host.authPrompt.message}</span><button onClick={()=>manage(host.authPrompt?.id)}>前往插件登录</button><button onClick={host.clearAuth}>关闭</button></div>}
       {pendingUpdates(host.updates).length>0&&!top&&<div className="hpp-global-updates" role="status"><span>{pendingUpdates(host.updates).length} 个插件有更新{host.updates.policy.autoInstall?"，将在播放结束后安装":""}</span><button onClick={()=>manage()}>查看插件更新</button></div>}
