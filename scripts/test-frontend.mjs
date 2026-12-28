@@ -12,7 +12,7 @@ export async function testFrontend({ page, browser, dispatch, base, ui, root, ou
       return {
         feed:{async list({cursor}){if(cursor){if(!await hg.storage.get("retried")){await hg.storage.set("retried",true);throw new hg.PluginError("NETWORK","测试分页重试");}return {items:[item(4),item(5)],next:null};}return {items:[item(0),item(1),item(2),item(3)],next:"next"};}},
         search:{trending(){return ["城市","旅行","山海"];},search({query}){
-          const items = query === "封面失效" ? [{...item(0), cover:${JSON.stringify(base)}+"/missing.svg"}] : [item(0),item(1)];
+          const items = query === "封面失效" ? [{...item(0), cover:${JSON.stringify(base)}+"/missing.svg"}] : [{...item(0),year:undefined},{...item(1),author:{id:"director",name:"林青"}}];
           return {items,next:null};
         }},
         comments:{list(){return {items:[{id:"comment-1",author:{name:"本地观众"},text:"用于侧栏排版与播放连续性验收",likes:2}],next:null};}},
@@ -101,7 +101,18 @@ export async function testFrontend({ page, browser, dispatch, base, ui, root, ou
   await page.getByRole("textbox",{name:"搜索所有插件"}).fill("城市");
   await page.locator("form.hpp-search").getByRole("button",{name:"搜索",exact:true}).click();
   await page.waitForFunction(()=>document.querySelectorAll(".legacy-search-poster").length===2&&[...document.querySelectorAll(".legacy-search-poster img")].every(i=>i.naturalWidth>0));
+  const posters = page.locator(".legacy-search-poster");
+  const checkSource = async poster => {
+    const visibleText = await poster.innerText();
+    assert.equal(visibleText.match(/光影放映室|星河剧场/g)?.length, 1, visibleText);
+    assert.equal(visibleText.match(/2 个来源/g)?.length, 1, visibleText);
+  };
+  await checkSource(posters.first());
+  assert.match(await posters.nth(1).innerText(), /林青 · 2 个来源/);
   await page.screenshot({animations:"disabled",path:join(output,"restored-search-results.png")});
+  await page.getByRole("button",{name:"详细卡片",exact:true}).click();
+  await checkSource(posters.first());
+  await page.getByRole("button",{name:"海报网格",exact:true}).click();
   await page.getByRole("button",{name:"清除搜索",exact:true}).click();
   const history=page.getByRole("region",{name:"搜索历史"});
   await history.getByRole("button",{name:"城市",exact:true}).click();
@@ -206,6 +217,7 @@ export async function testFrontend({ page, browser, dispatch, base, ui, root, ou
   await mobile.getByRole("textbox",{name:"搜索所有插件"}).fill("旅行");
   await mobile.getByRole("textbox",{name:"搜索所有插件"}).press("Enter");
   await mobile.waitForFunction(()=>document.querySelectorAll(".legacy-search-poster").length===2&&[...document.querySelectorAll(".legacy-search-poster img")].every(i=>i.naturalWidth>0));
+  await checkSource(mobile.locator(".legacy-search-poster").first());
   await mobile.screenshot({animations:"disabled",path:join(output,"restored-mobile-search.png")});
   await mobile.setViewportSize({width:320,height:680});
   assert(await mobile.locator(".legacy-search-page").evaluate(e=>e.scrollWidth<=innerWidth));
