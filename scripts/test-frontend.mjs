@@ -46,6 +46,9 @@ export async function testFrontend({ page, browser, dispatch, base, ui, root, ou
   await page.evaluate(()=>localStorage.setItem("hpp.preferences",JSON.stringify({autoNext:false})));
   await page.reload();
   const rail=page.getByRole("navigation",{name:"主导航"});
+  await page.getByRole("button",{name:"收起侧栏",exact:true}).click();
+  for (const name of ["首页","分类","插件中心","设置"]) assert.equal(await rail.getByRole("button",{name,exact:true}).count(),1,`collapsed rail keeps an accessible name for ${name}`);
+  await page.getByRole("button",{name:"展开侧栏",exact:true}).click();
   await page.waitForFunction(()=>document.querySelector("video")?.currentTime>.2);
   const firstSession=await page.locator("video").getAttribute("src");
   await page.locator("video").hover();await page.mouse.wheel(0,180);
@@ -164,6 +167,7 @@ export async function testFrontend({ page, browser, dispatch, base, ui, root, ou
   await mobile.waitForFunction(()=>document.querySelector("video")?.currentTime>.2);
   const nav=mobile.locator(".hg-tabbar");assert.equal(await nav.locator("svg").count(),0);
   assert.equal(await nav.locator("div").first().evaluate(e=>e.clientHeight),40);
+  assert.equal(await nav.getByRole("button",{name:"首页",exact:true}).getAttribute("aria-current"),"page");
   await mobile.screenshot({animations:"disabled",path:join(output,"restored-mobile-home.png")});
   const touch=await context.newCDPSession(mobile);
   const tap=async(x,y)=>{await touch.send("Input.dispatchTouchEvent",{type:"touchStart",touchPoints:[{x,y}]});await touch.send("Input.dispatchTouchEvent",{type:"touchEnd",touchPoints:[]});};
