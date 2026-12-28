@@ -6,7 +6,7 @@ import { IPip, IHeart, IHeartF, IList, IMore, ICheck, ICompress, IExpand, ILockF
 
 type Props = {
   favorite?: boolean; onFavorite?: () => void;
-  mobile?: boolean; onEpisodes?: () => void; onMore?: () => void;
+  mobilePlayback?: React.ReactElement | null; onEpisodes?: () => void; onMore?: () => void;
   paused: boolean;
   time: number;
   duration: number;
@@ -38,9 +38,10 @@ const clock = (s: number) => fmtTime(Math.max(0, s || 0)).padStart(5, "0");
 const SPEEDS = [0.5, 0.75, 1, 1.25, 1.5, 2];
 
 export default function PlayerControls({
-  favorite=false, onFavorite, mobile=false, onEpisodes, onMore, paused, time, duration, buffered = 0, rate, muted, volume, theater = false, fullscreen = false,
+  favorite=false, onFavorite, mobilePlayback, onEpisodes, onMore, paused, time, duration, buffered = 0, rate, muted, volume, theater = false, fullscreen = false,
   visible = true, seekEnabled = true, seekKey, nextDisabled = false, nextTitle = "下一个", onToggle, onSeek, onSeekInteraction, onRate, onMute, onVolume, onPip, onLock, onTheater, onFullscreen, onNext, onPrevious,
 }: Props) {
+  const mobile = !!mobilePlayback;
   const [speedOpen, setSpeedOpen] = useState(false);
   const [speedIndex, setSpeedIndex] = useState(() => Math.max(0, SPEEDS.indexOf(rate)));
   const boxRef = useRef<HTMLDivElement>(null);
@@ -119,10 +120,9 @@ export default function PlayerControls({
   };
 
   return (
-    <div ref={boxRef} className={`desktop-controls ${mobile?"hg-mobile-controls":""} ${fullscreen ? "is-fullscreen" : ""} ${visible ? "" : "is-hidden"}`}
+    <div ref={boxRef} className={`desktop-controls ${fullscreen ? "is-fullscreen" : ""} ${visible ? "" : "is-hidden"}`}
       onPointerDown={(e) => e.stopPropagation()}>
-      {!mobile&&<div className="hg-player-times"><span>{clock(seek.time)}</span><span>{clock(duration)}</span></div>}
-      {mobile&&<div className="hg-player-times is-mobile"><span>{clock(seek.time)}</span><span>{clock(duration)}</span></div>}
+      <div className={mobile ? "hg-player-times is-mobile" : "hg-player-times"}><span>{clock(seek.time)}</span><span>{clock(duration)}</span></div>
       <div className={`desktop-seek ${seekEnabled ? "is-seekable" : ""}`}>
         <div className="desktop-seek-track">
           <span className="desktop-seek-buffer" style={{ width: `${Math.min(1, buffered) * 100}%` }} />
@@ -131,7 +131,11 @@ export default function PlayerControls({
         <input aria-label="播放进度" type="range" {...seek.inputProps} />
       </div>
 
-      {mobile ? <div className="hg-mobile-control-row"><button aria-label="锁定播放控制" onClick={onLock}><ILockF size={22}/></button><button aria-label="全屏" onClick={onFullscreen}><IExpand size={24}/></button></div> : <div className="desktop-control-row">
+      {mobile ? <div className="hg-mobile-control-row">
+        <button aria-label="锁定播放控制" onClick={onLock}><ILockF size={22}/></button>
+        {mobilePlayback}
+        <button aria-label="全屏" onClick={onFullscreen}><IExpand size={24}/></button>
+      </div> : <div className="desktop-control-row">
         {(onEpisodes || onPrevious) && <button className="player-control" aria-label="上一集" data-tooltip="上一集 PageUp" disabled={!onPrevious} onClick={onPrevious}><INext size={18} className="rotate-180"/></button>}
         <button className="player-control primary-play" aria-label={paused ? "播放" : "暂停"} data-tooltip={paused ? "播放 Space" : "暂停 Space"} onClick={onToggle}>
           {paused ? <IPlayF size={19} /> : <IPauseF size={18} />}

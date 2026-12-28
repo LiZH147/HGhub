@@ -337,6 +337,7 @@ export async function testWatchExperience({ page, browser, dispatch, base, ui, r
   await mobile.addInitScript(() => { localStorage.setItem("hpp.preferences", JSON.stringify({ autoNext: false })); localStorage.setItem("hpp.theme", JSON.stringify("light")); });
   await mobile.goto(ui + "tests/plugins.html");
   await mobile.waitForFunction(() => document.querySelector("video")?.currentTime > .2);
+  assert.equal(await button(mobile, "快进 5 秒").count(), 0, "no skip buttons in preview");
   await shot(mobile, "mobile-home");
   await button(mobile, "作品详情").click();
   await button(details(mobile), "第1集").waitFor();
@@ -351,7 +352,27 @@ export async function testWatchExperience({ page, browser, dispatch, base, ui, r
   // Keep the six-second clip playing through the landscape controls checks.
   await mobile.getByLabel("播放速度", { exact: true }).selectOption("0.5");
   await button(mobile, "关闭面板").click();
+  const rewind = button(mobile, "快退 5 秒");
+  const forward = button(mobile, "快进 5 秒");
+  const playback = mobile.locator(".hg-mobile-playback");
+  const film = mobile.locator(".mode-full video");
+  await rewind.tap();
+  assert(await film.evaluate(v => !v.paused && v.currentTime < 1), "rewinding during playback keeps playing");
+  await button(playback, "暂停").tap();
+  await rewind.tap();
+  assert(await film.evaluate(v => v.paused && v.currentTime === 0), "rewind clamps at the start");
+  await forward.tap();
+  assert(await film.evaluate(v => v.paused && Math.abs(v.currentTime - 5) < .05), "advance five seconds without resuming");
+  await forward.tap();
+  assert(await film.evaluate(v => v.paused && v.currentTime < v.duration && v.currentTime > v.duration - .3),
+    "a second tap stays within the last playable frames");
+  const nearEnd = await film.evaluate(v => v.currentTime);
+  await rewind.tap();
+  assert(await film.evaluate((v, t) => v.paused && Math.abs(t - v.currentTime - 5) < .05, nearEnd));
+  await rewind.tap();
+  await button(playback, "播放").tap();
   await button(mobile, "锁定播放控制").click();
+  assert(await forward.isHidden() && await rewind.isHidden(), "locking hides skip controls");
   await button(mobile, "解锁播放控制").click();
   await button(mobile, "全屏").click();
   await mobile.waitForFunction(()=>window.__HPP_TEST_WINDOW_COMMANDS__.includes("orientation:true"));
@@ -368,7 +389,7 @@ export async function testWatchExperience({ page, browser, dispatch, base, ui, r
   await shot(mobile, "mobile-landscape");
   await seek.waitFor({ state: "hidden", timeout: 5000 });
   await shot(mobile, "mobile-landscape-idle");
-  assert(await exit.isHidden(), "landscape controls hide together");
+  assert(await exit.isHidden() && await forward.isHidden() && await rewind.isHidden(), "landscape controls hide together");
   const beforeTap = await video.evaluate(v => v.currentTime);
   assert(beforeTap > 1);
   await mobile.touchscreen.tap(bar.x + bar.width * .9, y);
@@ -389,6 +410,16 @@ export async function testWatchExperience({ page, browser, dispatch, base, ui, r
   await button(landscape, "暂停").tap();
   await mobile.waitForTimeout(3200);
   assert(await video.evaluate(v => v.paused) && await seek.isVisible(), "controls stay visible while paused");
+  await rewind.tap();
+  await forward.tap();
+  assert(await video.evaluate(v => v.paused && Math.abs(v.currentTime - 5) < .05), "fullscreen uses the same step");
+  await rewind.tap();
+  await mobile.setViewportSize({width:568,height:320});
+  const compactBar = await seek.boundingBox();
+  const compactForward = await forward.boundingBox();
+  assert(compactBar.width > 100 && compactForward.x + compactForward.width <= compactBar.x,
+    "skip buttons leave room to drag on small landscape screens");
+  await mobile.setViewportSize({width:844,height:390});
   await play.tap();
   await button(landscape, "暂停").press("Tab");
   await mobile.waitForTimeout(3200);
@@ -396,6 +427,10 @@ export async function testWatchExperience({ page, browser, dispatch, base, ui, r
   await button(landscape, "放大铺满").tap();
   await seek.waitFor({ state: "hidden", timeout: 5000 });
   await mobile.waitForFunction(() => document.querySelector(".fs-immersive video").ended);
+  await play.waitFor({ timeout: 1500 });
+  assert(await forward.isDisabled());
+  await rewind.tap();
+  assert(await video.evaluate(v => v.paused && Math.abs(v.duration - v.currentTime - 5) < .05));
   await play.waitFor({ timeout: 1500 });
   await exit.tap();
   await mobile.waitForFunction(()=>window.__HPP_TEST_WINDOW_COMMANDS__.includes("orientation:false"));
@@ -412,5 +447,5 @@ export async function testWatchExperience({ page, browser, dispatch, base, ui, r
   await mobile.locator(".hpp-category-preview").first().waitFor();
   await context.close();
   assert.deepEqual(errors, []);
-  report.passed.push("Mobile: home-only preview, themed bottom detail sheet, full playback hides navigation, speed/menu/lock, landscape controls, tap to restore, seek, pause, keyboard focus, direct return and category detail gate");
+  report.passed.push("Mobile: home-only preview, themed bottom detail sheet, full playback hides navigation, speed/menu/lock, ±5s buttons, landscape controls, tap to restore, seek, pause, keyboard focus, direct return and category detail gate");
 }
