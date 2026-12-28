@@ -141,7 +141,7 @@ export default function Feed({media, position, active=true, preparing=false, err
     dist0: number; midX0: number; midY0: number; scale0: number; x0: number; y0: number;
   } | null>(null);
   /* 进度条拖动 */
-  const barScrub = useRef(false);
+  const barScrub = useRef<number | null>(null);
   const [barPct, setBarPct] = useState<number | null>(null);
   const gesture = useRef<{
     x: number; y: number; startX: number; startY: number; t: number; timer: number | null;
@@ -224,7 +224,7 @@ export default function Feed({media, position, active=true, preparing=false, err
   }, [isDesktop, preview, active, fs, isLandscapeVideo]);
 
   const go=(delta:number)=>{ if(!active || controlsLocked || panel) return; if(preview) delta>0 ? onNext?.() : onPrevious?.(); else delta>0 ? onNextEpisode?.() : onPreviousEpisode?.(); };
-  const onTimeTick=(t:number)=>{ if(!barScrub.current)setTime(t); onPosition(t,videoRef.current?.el()?.duration); };
+  const onTimeTick=(t:number)=>{ if(barScrub.current == null)setTime(t); onPosition(t,videoRef.current?.el()?.duration); };
   const onDurationTick=(d:number)=>setDuration(d);
   useEffect(()=>{setTime(position);setDuration(0);setErr("");setZoom({scale:1,x:0,y:0,gesturing:false});},[playKey]);
   useEffect(()=>()=>{clearTapTimer();if(activeRef.current){store.setClean(false);store.setFs(false);}},[]);
@@ -522,22 +522,24 @@ export default function Feed({media, position, active=true, preparing=false, err
   };
   const onBarDown = (e: React.PointerEvent<HTMLDivElement>) => {
     e.stopPropagation();
-    barScrub.current = true;
+    if (barScrub.current != null || e.button !== 0) return;
+    barScrub.current = e.pointerId;
     const el = e.currentTarget as HTMLElement;
     try { el.setPointerCapture(e.pointerId); } catch { /* ignore */ }
     barSeekTo(el, e.clientX, e.clientY);
   };
   const onBarMove = (e: React.PointerEvent<HTMLDivElement>) => {
-    if (!barScrub.current) return;
+    if (barScrub.current !== e.pointerId) return;
     e.stopPropagation();
     barSeekTo(e.currentTarget as HTMLElement, e.clientX, e.clientY);
   };
-  const onBarUp = (e: React.PointerEvent<HTMLDivElement>) => {
-    if (!barScrub.current) return;
-    barScrub.current = false;
+  const onBarEnd = (e: React.PointerEvent<HTMLDivElement>) => {
+    if (barScrub.current !== e.pointerId) return;
+    barScrub.current = null;
     e.stopPropagation();
-    const pct = barPctAt(e.currentTarget as HTMLElement, e.clientX, e.clientY) ?? barPct;
     setBarPct(null);
+    if (e.type !== "pointerup") return;
+    const pct = barPctAt(e.currentTarget, e.clientX, e.clientY) ?? barPct;
     if (pct != null && duration > 0) {
       const target = Math.max(0, Math.min(duration - 0.15, pct * duration));
       setErr("");
@@ -775,7 +777,8 @@ export default function Feed({media, position, active=true, preparing=false, err
                         {mobilePlayback}
                         <span className="shrink-0 text-[11.5px] font-semibold hg-ink-2 tabular-nums">{fmtTime(time)}</span>
                         <div className="hg-fullscreen-seek"
-                          onPointerDown={onBarDown} onPointerMove={onBarMove} onPointerUp={onBarUp} onPointerCancel={onBarUp}>
+                          onPointerDown={onBarDown} onPointerMove={onBarMove} onPointerUp={onBarEnd}
+                          onPointerCancel={onBarEnd} onLostPointerCapture={onBarEnd}>
                           <div className="absolute inset-x-0 bottom-[10px] rounded-full h-[3px]"
                             style={{ background: "rgba(255,255,255,.3)" }}>
                             <div className="h-full rounded-full bg-white" style={{ width: `${barProgress * 100}%` }} />

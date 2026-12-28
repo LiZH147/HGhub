@@ -408,7 +408,17 @@ export async function testWatchExperience({ page, browser, dispatch, base, ui, r
     return !v.seeking && Math.abs(v.currentTime - v.duration / 4) < .3;
   });
   await button(landscape, "暂停").tap();
+  await play.waitFor();
+  const beforeCancel = await video.evaluate(v => v.currentTime);
+  const progress = await seek.locator(":scope > div > div").elementHandle();
+  const beforeWidth = await progress.evaluate(el => el.style.width);
+  await touch.send("Input.dispatchTouchEvent", { type: "touchStart", touchPoints: [{ x: bar.x + bar.width / 2, y }] });
+  await touch.send("Input.dispatchTouchEvent", { type: "touchMove", touchPoints: [{ x: bar.x + bar.width * .8, y }] });
+  await mobile.waitForFunction(el => parseFloat(el.style.width) > 75, progress, { timeout: 1500 });
+  await touch.send("Input.dispatchTouchEvent", { type: "touchCancel", touchPoints: [] });
   await mobile.waitForTimeout(3200);
+  assert.equal(await video.evaluate(v => v.currentTime), beforeCancel, "cancelled drag must not seek");
+  assert.equal(await progress.evaluate(el => el.style.width), beforeWidth, "cancelled drag clears the preview");
   assert(await video.evaluate(v => v.paused) && await seek.isVisible(), "controls stay visible while paused");
   await rewind.tap();
   await forward.tap();
