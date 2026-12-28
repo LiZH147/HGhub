@@ -319,6 +319,10 @@ export async function testWatchExperience({ page, browser, dispatch, base, ui, r
   await page.getByRole("navigation",{name:"主导航"}).getByRole("button",{name:"设置",exact:true}).click();
   await page.getByRole("button",{name:/代理访问/}).click();
   const proxyDialog=page.getByRole("dialog",{name:"代理访问"});
+  await button(proxyDialog,"关闭代理设置").click();
+  await proxyDialog.waitFor({state:"detached"});
+  assert.equal(await page.evaluate(() => document.activeElement?.textContent?.includes("代理访问")), true);
+  await page.getByRole("button",{name:/代理访问/}).click();
   await button(proxyDialog,"自定义").click();
   await proxyDialog.getByLabel("代理地址",{exact:true}).fill("http://127.0.0.1:1");
   await button(proxyDialog,"保存代理").click();
