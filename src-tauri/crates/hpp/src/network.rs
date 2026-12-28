@@ -196,8 +196,12 @@ impl Network {
         Ok(c)
     }
     fn upsert(jar: &mut Vec<SavedCookie>, c: SavedCookie) {
-        jar.retain(|x| !(x.name == c.name && x.domain == c.domain && x.path == c.path));
-        if c.expires_at.is_none_or(|t| t > now()) {
+        let at = now();
+        jar.retain(|x| {
+            x.expires_at.is_none_or(|t| t > at)
+                && !(x.name == c.name && x.domain == c.domain && x.path == c.path)
+        });
+        if c.expires_at.is_none_or(|t| t > at) {
             jar.push(c);
         }
     }
