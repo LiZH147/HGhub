@@ -106,7 +106,7 @@ function TabBar() {
             : (on ? "#ffffff" : "rgba(255,255,255,.6)");
           if (!tabIcons) {
             return (
-              <button key={k} onClick={() => setTab(k)} className="flex-1 h-full flex items-center justify-center pressable">
+              <button key={k} onClick={() => setTab(k)} aria-current={on ? "page" : undefined} className="flex-1 h-full flex items-center justify-center pressable">
                 <span className="text-[12.5px] leading-none transition-colors duration-200"
                   style={{ fontWeight: on ? 700 : 400, color }}>
                   {label}

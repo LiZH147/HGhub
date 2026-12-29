@@ -33,6 +33,7 @@ function SourcePosters({ pluginId, posters, name, open }: { pluginId: string; po
     const badge = v.badge || (v.status === "finished" ? "已完结" : v.episodeCount ? `更新至${v.episodeCount}集` : "");
     const plays = v.stats?.plays ?? v.stats?.hot;
     const sources = new Set(group.map(h => h.pluginId)).size;
+    const sourceCount = sources > 1 ? ` · ${sources} 个来源` : "";
     return <button key={v.id} onClick={() => open(group)} style={{ order: index }}
       className="legacy-search-poster relative w-full overflow-hidden text-left bg-s1 elev-1 pressable block rounded-(--r-sm)">
       <div className="relative aspect-[3/4] overflow-hidden bg-s2 rounded-(--r-sm)">
@@ -46,10 +47,10 @@ function SourcePosters({ pluginId, posters, name, open }: { pluginId: string; po
         <div className="text-[13px] font-semibold text-on leading-snug clamp-2">{v.title}</div>
         {(v.year || v.tags?.length) && <p className="search-result-meta">{[v.year, ...(v.tags || []).slice(0, 3)].filter(Boolean).join(" · ")}</p>}
         <div className="flex items-center justify-between gap-1 mt-1">
-          <span className="text-[11px] text-mut truncate">{v.author?.name || name}{sources > 1 ? ` · ${sources} 个来源` : ""}</span>
+          <span className="text-[11px] text-mut truncate">{v.author?.name}<span className="search-grid-source">{!v.author?.name && name}{sourceCount}</span></span>
           {v.stats?.likes !== undefined && <span className="flex shrink-0 items-center gap-0.5 text-[11px] text-mut"><IHeartF size={10}/>{count(v.stats.likes)}</span>}
         </div>
-        <div className="search-result-badges"><span>{name}{sources>1?` · ${sources} 个来源`:""}</span>{badge&&<span>{badge}</span>}</div>
+        <div className="search-result-badges"><span>{name}{sourceCount}</span>{badge&&<span>{badge}</span>}</div>
       </div>
     </button>;
   })}</>;
