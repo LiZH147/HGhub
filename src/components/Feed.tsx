@@ -141,7 +141,7 @@ export default function Feed({media, position, active=true, preparing=false, err
     dist0: number; midX0: number; midY0: number; scale0: number; x0: number; y0: number;
   } | null>(null);
   /* 进度条拖动 */
-  const barScrub = useRef(false);
+  const barScrub = useRef<number | null>(null);
   const [barPct, setBarPct] = useState<number | null>(null);
   const gesture = useRef<{
     x: number; y: number; startX: number; startY: number; t: number; timer: number | null;
@@ -224,7 +224,7 @@ export default function Feed({media, position, active=true, preparing=false, err
   }, [isDesktop, preview, active, fs, isLandscapeVideo]);
 
   const go=(delta:number)=>{ if(!active || controlsLocked || panel) return; if(preview) delta>0 ? onNext?.() : onPrevious?.(); else delta>0 ? onNextEpisode?.() : onPreviousEpisode?.(); };
-  const onTimeTick=(t:number)=>{ if(!barScrub.current)setTime(t); onPosition(t,videoRef.current?.el()?.duration); };
+  const onTimeTick=(t:number)=>{ if(barScrub.current == null)setTime(t); onPosition(t,videoRef.current?.el()?.duration); };
   const onDurationTick=(d:number)=>setDuration(d);
   useEffect(()=>{setTime(position);setDuration(0);setErr("");setZoom({scale:1,x:0,y:0,gesturing:false});},[playKey]);
   useEffect(()=>()=>{clearTapTimer();if(activeRef.current){store.setClean(false);store.setFs(false);}},[]);
@@ -522,22 +522,24 @@ export default function Feed({media, position, active=true, preparing=false, err
   };
   const onBarDown = (e: React.PointerEvent<HTMLDivElement>) => {
     e.stopPropagation();
-    barScrub.current = true;
+    if (barScrub.current != null || e.button !== 0) return;
+    barScrub.current = e.pointerId;
     const el = e.currentTarget as HTMLElement;
     try { el.setPointerCapture(e.pointerId); } catch { /* ignore */ }
     barSeekTo(el, e.clientX, e.clientY);
   };
   const onBarMove = (e: React.PointerEvent<HTMLDivElement>) => {
-    if (!barScrub.current) return;
+    if (barScrub.current !== e.pointerId) return;
     e.stopPropagation();
     barSeekTo(e.currentTarget as HTMLElement, e.clientX, e.clientY);
   };
-  const onBarUp = (e: React.PointerEvent<HTMLDivElement>) => {
-    if (!barScrub.current) return;
-    barScrub.current = false;
+  const onBarEnd = (e: React.PointerEvent<HTMLDivElement>) => {
+    if (barScrub.current !== e.pointerId) return;
+    barScrub.current = null;
     e.stopPropagation();
-    const pct = barPctAt(e.currentTarget as HTMLElement, e.clientX, e.clientY) ?? barPct;
     setBarPct(null);
+    if (e.type !== "pointerup") return;
+    const pct = barPctAt(e.currentTarget, e.clientX, e.clientY) ?? barPct;
     if (pct != null && duration > 0) {
       const target = Math.max(0, Math.min(duration - 0.15, pct * duration));
       setErr("");
@@ -577,6 +579,36 @@ export default function Feed({media, position, active=true, preparing=false, err
   const zoomed = zoom.scale > 1.05;
   const resetZoom = () => setZoom({ scale: 1, x: 0, y: 0, gesturing: false });
   const resetZoomLabel = `还原缩放 (${zoom.scale.toFixed(1)}x)`;
+
+  const skip = (seconds: number) => {
+    const player = videoRef.current;
+    const video = player?.el();
+    if (!player || !video || barScrub.current) return;
+    // 自然播完没有触发 onPause，回退时同步暂停状态，避免控件再次自动隐藏。
+    if (video.ended) player.pause();
+    // 连续点按时，timeupdate 可能还没同步上一次跳转。
+    player.seek(video.currentTime + seconds, "mobile_button");
+  };
+  const skipButton = (seconds: -5 | 5) => (
+    <button type="button" aria-label={seconds < 0 ? "快退 5 秒" : "快进 5 秒"}
+      disabled={!active || controlsLocked || !duration || !!err || (atEnd && seconds > 0)}
+      className="pressable" onClick={() => skip(seconds)}>
+      <svg aria-hidden="true" width="26" height="26" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeLinecap="round" strokeLinejoin="round">
+        <path transform={seconds < 0 ? "translate(24 0) scale(-1 1)" : undefined}
+          strokeWidth="1.8" d="M19.5 7a9 9 0 1 0 1.4 6M19.5 2.5V7H15"/>
+        <path strokeWidth="1.7" d="M14 8.5h-4l-.4 3.6c3.6-1.4 5.7.7 4.5 3-.8 1.5-3.2 1.7-4.7.4"/>
+      </svg>
+    </button>
+  );
+  const mobilePlayback = !isDesktop && !preview ? (
+    <div className="hg-mobile-playback">
+      {skipButton(-5)}
+      <button type="button" aria-label={paused || atEnd ? "播放" : "暂停"} onClick={() => videoRef.current?.toggle()} className="pressable">
+        {paused || atEnd ? <IPlayF size={19} /> : <IPauseF size={19} />}
+      </button>
+      {skipButton(5)}
+    </div>
+  ) : null;
 
   return (
     <div className="hg-swipe-viewport absolute inset-0 overflow-hidden bg-black">
@@ -742,13 +774,11 @@ export default function Feed({media, position, active=true, preparing=false, err
                         </button>
                       </div>
                       <div className="hg-fullscreen-controls absolute z-40 flex items-center gap-3">
-                        <button aria-label={paused || atEnd ? "播放" : "暂停"} onClick={() => videoRef.current?.toggle()}
-                          className="hg-chip shrink-0 w-9 h-9 rounded-full flex items-center justify-center pressable">
-                          {paused || atEnd ? <IPlayF size={18} /> : <IPauseF size={17} />}
-                        </button>
+                        {mobilePlayback}
                         <span className="shrink-0 text-[11.5px] font-semibold hg-ink-2 tabular-nums">{fmtTime(time)}</span>
                         <div className="hg-fullscreen-seek"
-                          onPointerDown={onBarDown} onPointerMove={onBarMove} onPointerUp={onBarUp} onPointerCancel={onBarUp}>
+                          onPointerDown={onBarDown} onPointerMove={onBarMove} onPointerUp={onBarEnd}
+                          onPointerCancel={onBarEnd} onLostPointerCapture={onBarEnd}>
                           <div className="absolute inset-x-0 bottom-[10px] rounded-full h-[3px]"
                             style={{ background: "rgba(255,255,255,.3)" }}>
                             <div className="h-full rounded-full bg-white" style={{ width: `${barProgress * 100}%` }} />
@@ -871,7 +901,7 @@ export default function Feed({media, position, active=true, preparing=false, err
           onTheater={undefined}
           onFullscreen={isDesktop ? toggleFull : enterFs}
           onNext={onNextEpisode} onPrevious={onPreviousEpisode}
-          mobile={!isDesktop} onEpisodes={panels.episodes?()=>setPanel("episodes"):undefined} onMore={()=>setPanel("more")}
+          mobilePlayback={mobilePlayback} onEpisodes={panels.episodes?()=>setPanel("episodes"):undefined} onMore={()=>setPanel("more")}
         />
       )}
 

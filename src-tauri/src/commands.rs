@@ -20,6 +20,61 @@ static IOS_STATUS_BAR_HIDDEN: std::sync::atomic::AtomicBool =
 static IOS_STATUS_BAR_HOOK: std::sync::Once = std::sync::Once::new();
 
 #[cfg(target_os = "ios")]
+static IOS_PREVIOUS_ORIENTATION: std::sync::atomic::AtomicUsize =
+    std::sync::atomic::AtomicUsize::new(0);
+
+#[cfg(any(target_os = "ios", test))]
+mod ios_orientation {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    pub const MASK_PORTRAIT: usize = 1 << 1;
+    pub const MASK_LANDSCAPE: usize = (1 << 3) | (1 << 4);
+
+    /// Map UIInterfaceOrientation (1=Portrait, 2=PortraitUpsideDown,
+    /// 3=LandscapeRight, 4=LandscapeLeft) to a restore mask.
+    pub fn restore_mask_from_interface_orientation(raw: isize) -> usize {
+        match raw {
+            1 => MASK_PORTRAIT,
+            2 => 1 << 2,
+            3 | 4 => MASK_LANDSCAPE,
+            _ => 0,
+        }
+    }
+
+    /// Compute the UIInterfaceOrientationMask to request for `set_orientation`.
+    /// Mirrors Android's OrientationPlugin: only restores an orientation saved
+    /// before a forced landscape transition, so exiting playback never forces
+    /// a landscape iPad (or already-landscape scene) back to portrait.
+    pub fn next_orientation_mask(
+        previous: &AtomicUsize,
+        landscape: bool,
+        current_raw: isize,
+        is_ipad: bool,
+    ) -> Option<usize> {
+        if landscape {
+            let current_mask = restore_mask_from_interface_orientation(current_raw);
+            if current_mask == MASK_LANDSCAPE {
+                return None;
+            }
+            let save_mask = if current_mask != 0 {
+                current_mask
+            } else if !is_ipad {
+                MASK_PORTRAIT
+            } else {
+                0
+            };
+            if save_mask != 0 {
+                let _ = previous.compare_exchange(0, save_mask, Ordering::Relaxed, Ordering::Relaxed);
+            }
+            Some(MASK_LANDSCAPE)
+        } else {
+            let saved = previous.swap(0, Ordering::Relaxed);
+            (saved != 0).then_some(saved)
+        }
+    }
+}
+
+#[cfg(target_os = "ios")]
 extern "C" fn ios_prefers_status_bar_hidden(
     _this: *mut objc2::runtime::AnyObject,
     _cmd: objc2::runtime::Sel,
@@ -75,13 +130,49 @@ pub fn set_orientation(app: tauri::AppHandle, landscape: bool) -> Result<(), Str
             }
             let count: usize = msg_send![all_scenes, count];
 
-            // UIInterfaceOrientationMaskPortrait = 1 << 1 (2)
-            // UIInterfaceOrientationMaskLandscape = (1 << 3) | (1 << 4) (24)
-            let mask: usize = if landscape {
-                (1usize << 3) | (1usize << 4)
-            } else {
-                1usize << 1
-            };
+            let mut current_orientation: isize = 0;
+            let mut found_scene = false;
+            for i in 0..count {
+                let scene: *mut AnyObject = msg_send![all_scenes, objectAtIndex: i];
+                if scene.is_null() {
+                    continue;
+                }
+                let is_window_scene: Bool = msg_send![scene, isKindOfClass: scene_cls];
+                if !is_window_scene.as_bool() {
+                    continue;
+                }
+                found_scene = true;
+                // UISceneActivationStateForegroundActive == 0
+                let activation_state: isize = msg_send![scene, activationState];
+                let orientation: isize = msg_send![scene, interfaceOrientation];
+                if activation_state == 0 {
+                    current_orientation = orientation;
+                    break;
+                }
+                if current_orientation == 0 {
+                    current_orientation = orientation;
+                }
+            }
+            if !found_scene {
+                return;
+            }
+
+            let is_ipad = AnyClass::get(c"UIDevice").is_some_and(|device_cls| {
+                let device: *mut AnyObject = msg_send![device_cls, currentDevice];
+                if device.is_null() {
+                    return false;
+                }
+                // UIUserInterfaceIdiomPad == 1
+                let idiom: isize = msg_send![device, userInterfaceIdiom];
+                idiom == 1
+            });
+
+            let target_mask = ios_orientation::next_orientation_mask(
+                &IOS_PREVIOUS_ORIENTATION,
+                landscape,
+                current_orientation,
+                is_ipad,
+            );
 
             for i in 0..count {
                 let scene: *mut AnyObject = msg_send![all_scenes, objectAtIndex: i];
@@ -92,16 +183,18 @@ pub fn set_orientation(app: tauri::AppHandle, landscape: bool) -> Result<(), Str
                 if !is_window_scene.as_bool() {
                     continue;
                 }
-                let alloc: *mut AnyObject = msg_send![prefs_cls, alloc];
-                if !alloc.is_null() {
-                    let prefs: *mut AnyObject = msg_send![alloc, initWithInterfaceOrientations: mask];
-                    if let Some(prefs) = Retained::from_raw(prefs) {
-                        let nil_handler: *const c_void = std::ptr::null();
-                        let _: () = msg_send![
-                            scene,
-                            requestGeometryUpdateWithPreferences: &*prefs,
-                            errorHandler: nil_handler
-                        ];
+                if let Some(mask) = target_mask {
+                    let alloc: *mut AnyObject = msg_send![prefs_cls, alloc];
+                    if !alloc.is_null() {
+                        let prefs: *mut AnyObject = msg_send![alloc, initWithInterfaceOrientations: mask];
+                        if let Some(prefs) = Retained::from_raw(prefs) {
+                            let nil_handler: *const c_void = std::ptr::null();
+                            let _: () = msg_send![
+                                scene,
+                                requestGeometryUpdateWithPreferences: &*prefs,
+                                errorHandler: nil_handler
+                            ];
+                        }
                     }
                 }
 
@@ -202,4 +295,48 @@ pub fn open_url(app: tauri::AppHandle, url: String) -> Result<(), String> {
 pub fn open_external_media(app: tauri::AppHandle, url: String) -> Result<(), String> {
     hghub_hpp::model::url(&url, true, true).map_err(|e| e.message)?;
     app.opener().open_url(url, None::<&str>).map_err(|e| e.to_string())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::ios_orientation::{next_orientation_mask, MASK_LANDSCAPE, MASK_PORTRAIT};
+    use std::sync::atomic::AtomicUsize;
+
+    #[test]
+    fn exit_without_prior_landscape_does_not_force_portrait() {
+        let prev = AtomicUsize::new(0);
+        assert_eq!(next_orientation_mask(&prev, false, 3, true), None);
+        assert_eq!(next_orientation_mask(&prev, false, 4, true), None);
+        assert_eq!(next_orientation_mask(&prev, false, 1, false), None);
+    }
+
+    #[test]
+    fn landscape_enter_and_exit_keeps_landscape_unforced() {
+        let prev = AtomicUsize::new(0);
+        assert_eq!(next_orientation_mask(&prev, true, 3, true), None);
+        assert_eq!(next_orientation_mask(&prev, false, 3, true), None);
+        assert_eq!(next_orientation_mask(&prev, true, 4, false), None);
+        assert_eq!(next_orientation_mask(&prev, false, 4, false), None);
+    }
+
+    #[test]
+    fn portrait_enter_and_exit_restores_portrait_idempotently() {
+        let prev = AtomicUsize::new(0);
+        assert_eq!(next_orientation_mask(&prev, true, 1, true), Some(MASK_LANDSCAPE));
+        // Repeated landscape request after rotation must not overwrite saved portrait.
+        assert_eq!(next_orientation_mask(&prev, true, 3, true), None);
+        assert_eq!(next_orientation_mask(&prev, false, 3, true), Some(MASK_PORTRAIT));
+        assert_eq!(next_orientation_mask(&prev, false, 1, true), None);
+    }
+
+    #[test]
+    fn unknown_orientation_only_falls_back_to_portrait_on_iphone() {
+        let ipad_prev = AtomicUsize::new(0);
+        assert_eq!(next_orientation_mask(&ipad_prev, true, 0, true), Some(MASK_LANDSCAPE));
+        assert_eq!(next_orientation_mask(&ipad_prev, false, 3, true), None);
+
+        let iphone_prev = AtomicUsize::new(0);
+        assert_eq!(next_orientation_mask(&iphone_prev, true, 0, false), Some(MASK_LANDSCAPE));
+        assert_eq!(next_orientation_mask(&iphone_prev, false, 3, false), Some(MASK_PORTRAIT));
+    }
 }

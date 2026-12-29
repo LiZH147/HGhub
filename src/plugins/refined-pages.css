@@ -513,6 +513,7 @@
 .search-result-meta,.search-result-badges {display:none}
 .refined-results-detail .search-result-meta,.refined-mobile .search-result-meta {display:block;font-size:12.5px;line-height:18px;color:var(--p-dim);margin:3px 0 0}
 .refined-results-detail .search-result-badges,.refined-mobile .search-result-badges {display:flex;flex-wrap:wrap;gap:6px;margin-top:8px}
+.refined-results-detail .search-grid-source,.refined-mobile .search-grid-source {display:none}
 .search-result-badges span {font-size:11px;line-height:18px;padding:0 6px;border-radius:4px;background:var(--p-s3);color:var(--p-mut)}
 .search-result-badges span+span {background:var(--p-tint);color:var(--p-primary)}
 .refined-mobile.refined-search .legacy-search-poster>div:first-child>span:not(:first-child),.refined-mobile .search-result-meta+.flex {display:none}
