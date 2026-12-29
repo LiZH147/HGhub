@@ -88,14 +88,14 @@ export function DesktopRail({ collapsed }: { collapsed: boolean }) {
     <nav className={`win-sidebar ${collapsed ? "is-compact" : ""}`} aria-label="主导航">
       <div className="win-sidebar-inner">
         <button className={`win-search-launch ${onTab("search") ? "is-selected" : ""}`}
-          onClick={() => setTab("search")} aria-label="搜索">
+          onClick={() => setTab("search")} aria-label="搜索" title={collapsed ? "搜索" : undefined}>
           <ISearch size={19} strokeWidth={1.7} />
           <span className="win-nav-copy">搜索你感兴趣的</span>
           <kbd className="win-nav-key">/</kbd>
         </button>
         <div className="win-nav-items">
           {items.map(({ key, label, Icon, Filled }) => (
-            <button key={key} aria-current={onTab(key) ? "page" : undefined}
+            <button key={key} aria-label={label} title={collapsed ? label : undefined} aria-current={onTab(key) ? "page" : undefined}
               className={`win-nav-item ${onTab(key) ? "is-selected" : ""}`}
               onClick={() => setTab(key)}>
               <span className="win-nav-symbol">{onTab(key) ? <Filled size={21} /> : <Icon size={21} strokeWidth={1.7} />}</span>
@@ -103,12 +103,14 @@ export function DesktopRail({ collapsed }: { collapsed: boolean }) {
             </button>
           ))}
           <button className={`win-nav-item ${railPage === "plugins" ? "is-selected" : ""}`}
+            aria-label="插件中心" title={collapsed ? "插件中心" : undefined}
             aria-current={railPage === "plugins" ? "page" : undefined}
             onClick={() => { if (railPage !== "plugins") push({ kind: "plugins" }); }}>
             <span className="win-nav-symbol"><ICpu size={21} strokeWidth={1.7} /></span>
             <span className="win-nav-copy">插件中心</span>
           </button>
           <button className={`win-nav-item ${railPage === "settings" ? "is-selected" : ""}`}
+            aria-label="设置" title={collapsed ? "设置" : undefined}
             aria-current={railPage === "settings" ? "page" : undefined}
             onClick={() => { if (railPage !== "settings") push({ kind: "settings" }); }}>
             <span className="win-nav-symbol"><ISettings size={21} strokeWidth={1.7} /></span>

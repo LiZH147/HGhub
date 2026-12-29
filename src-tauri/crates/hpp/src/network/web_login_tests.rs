@@ -124,3 +124,36 @@ fn rejects_cross_origin_expired_or_incomplete_snapshot_atomically() {
     net.cookies("clear", json!({})).unwrap();
     assert!(net.request_cookies(&page, true).0.is_none());
 }
+
+#[test]
+fn expired_cookies_do_not_fill_the_jar() {
+    let dir = tempfile::tempdir().unwrap();
+    let expired: Vec<_> = (0..3000)
+        .map(|i| {
+            json!({"name":"seen", "value":"1", "domain":"accounts.example.invalid",
+                   "path":format!("/watch/{i}"), "hostOnly":true, "secure":false,
+                   "httpOnly":false, "expiresAt":1})
+        })
+        .collect();
+    std::fs::write(
+        dir.path().join("cookies.json"),
+        serde_json::to_vec(&expired).unwrap(),
+    )
+    .unwrap();
+    let net = network(dir.path());
+    let page = Url::parse(PAGE).unwrap();
+    let mut headers = HeaderMap::new();
+    headers.append(
+        "set-cookie",
+        HeaderValue::from_static("session=fresh; Path=/me"),
+    );
+    net.receive_cookies(&page, &mut headers, None, true)
+        .unwrap();
+    assert_eq!(net.request_cookies(&page, true).1, "session=fresh");
+    net.cookies(
+        "set",
+        json!({"url":PAGE,"cookie":{"name":"theme","value":"dark"}}),
+    )
+    .unwrap();
+    assert_eq!(net.jar.lock().unwrap().len(), 2);
+}
