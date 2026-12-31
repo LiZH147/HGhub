@@ -4,21 +4,20 @@ import { IPlayF } from "../icons";
 import { useEffect, useState } from "react";
 import type { ImageRef, MediaItem } from "./protocol";
 import { pluginCommand, releaseMedia } from "./client";
+import { AssetPool } from "./assetPool";
+
+const assetPool = new AssetPool({
+  prepare: (id, assets) => pluginCommand<{ sessionId: string; urls: string[] }>("assets.prepare", { id, assets }),
+  release: releaseMedia,
+});
 
 export function useAssetUrls(pluginId: string, assets: ImageRef[]) {
   const [urls,setUrls]=useState<string[]>([]);
   const encoded=JSON.stringify(assets);
   useEffect(()=>{
-    let disposed=false;const sessions:string[]=[];setUrls([]);
-    if(assets.length) void (async()=>{
-      const result:string[]=[];
-      for(let start=0;start<assets.length;start+=200){
-        const r=await pluginCommand<{sessionId:string;urls:string[]}>("assets.prepare",{id:pluginId,assets:assets.slice(start,start+200)});
-        if(disposed){releaseMedia(r.sessionId);return;}sessions.push(r.sessionId);result.push(...r.urls);
-      }
-      if(!disposed)setUrls(result);
-    })().catch(()=>{for(const id of sessions)releaseMedia(id);});
-    return ()=>{disposed=true;for(const id of sessions)releaseMedia(id);};
+    setUrls([]);
+    if(!assets.length)return;
+    return assetPool.subscribe(pluginId,JSON.parse(encoded) as ImageRef[],setUrls);
   },[pluginId,encoded]);return urls;
 }
 export default function MediaCards({ pluginId, items, open, landscape=false }: {pluginId:string;items:MediaItem[];open:(item:MediaItem)=>void;landscape?:boolean}) {

@@ -211,6 +211,38 @@ impl MediaSessions {
             s.prefetch.cancel_all();
         }
     }
+    /// Frees slots below the 64-session cap: cancelled sessions first, then image-only
+    /// sessions (poster/avatar batches). Playback sessions are never evicted here, so
+    /// stale cover images cannot block starting a video with RATE_LIMITED.
+    fn make_room(&self, all: &mut std::collections::HashMap<String, Arc<Session>>) -> bool {
+        all.retain(|_, session| !session.cancel.is_cancelled());
+        if all.len() < 64 {
+            return true;
+        }
+        let mut image_only: Vec<String> = all
+            .iter()
+            .filter(|(_, session)| {
+                session
+                    .resources
+                    .lock()
+                    .unwrap()
+                    .iter()
+                    .all(|resource| resource.kind == "image")
+            })
+            .map(|(id, _)| id.clone())
+            .collect();
+        image_only.sort();
+        for id in image_only {
+            if all.len() < 64 {
+                break;
+            }
+            if let Some(session) = all.remove(&id) {
+                session.cancel.cancel();
+                session.prefetch.cancel_all();
+            }
+        }
+        all.len() < 64
+    }
     pub async fn start(manager: &Arc<PluginManager>) -> Result<String> {
         let weak = Arc::downgrade(manager);
         let shutdown = manager.sessions.shutdown.clone();
@@ -285,6 +317,63 @@ mod tests {
         ));
         assert!(super::matches("*.example", "https://page.example./watch"));
         assert!(super::matches("[::1]", "http://[::1]/watch"));
+    }
+
+    #[tokio::test]
+    async fn capacity_evicts_image_sessions_before_blocking_playback() {
+        use std::sync::atomic::AtomicBool;
+        let sessions = super::MediaSessions::default();
+        let build = |kind: &str| {
+            std::sync::Arc::new(super::Session {
+                version: 0,
+                refresh_input: None,
+                prepared: std::sync::Mutex::new(None),
+                playback: AtomicBool::new(false),
+                providers: std::collections::BTreeMap::new(),
+                cancel: tokio_util::sync::CancellationToken::new(),
+                resources: std::sync::Mutex::new(vec![super::Resource {
+                    provider: "p".into(),
+                    url: "https://example.com/a.jpg".into(),
+                    headers: serde_json::json!({}),
+                    kind: kind.into(),
+                    subtitle_format: None,
+                    transforms: serde_json::json!({}),
+                    credential_origin: "https://example.com".into(),
+                }]),
+                expires_at: None,
+                cache: Default::default(),
+                prefetch: Default::default(),
+            })
+        };
+        {
+            let mut all = sessions.sessions.lock().unwrap();
+            for i in 0..60 {
+                all.insert(format!("img-{i:03}"), build("image"));
+            }
+            for i in 0..4 {
+                all.insert(format!("vid-{i:03}"), build("playlist"));
+            }
+        }
+        {
+            let mut all = sessions.sessions.lock().unwrap();
+            assert!(sessions.make_room(&mut all));
+        }
+        {
+            let all = sessions.sessions.lock().unwrap();
+            let videos = all.keys().filter(|key| key.starts_with("vid-")).count();
+            assert_eq!(videos, 4, "playback sessions are never evicted");
+            assert!(all.len() < 64, "a free slot is made for the new session");
+        }
+        {
+            let mut all = sessions.sessions.lock().unwrap();
+            all.clear();
+            for i in 0..64 {
+                all.insert(format!("vid-{i:03}"), build("media"));
+            }
+            let room = sessions.make_room(&mut all);
+            assert!(!room);
+            assert_eq!(all.len(), 64, "playback sessions are never evicted for another video");
+        }
     }
 }
 
@@ -396,7 +485,7 @@ impl PluginManager {
             urls.push(format!("{base}/hpp/{id}/{index}"));
         }
         let mut all = self.sessions.sessions.lock().unwrap();
-        if all.len() >= 64 {
+        if all.len() >= 64 && !self.sessions.make_room(&mut all) {
             return Err(PluginError::new("RATE_LIMITED", "媒体会话数量超限"));
         }
         all.insert(id.clone(), session);
@@ -752,7 +841,7 @@ impl PluginManager {
         playback["subtitles"] = json!(subtitles);
         playback.as_object_mut().unwrap().remove("streams");
         let mut all = self.sessions.sessions.lock().unwrap();
-        if replacement.is_none() && all.len() >= 64 {
+        if replacement.is_none() && all.len() >= 64 && !self.sessions.make_room(&mut all) {
             return Err(PluginError::new(
                 "RATE_LIMITED",
                 "媒体会话数量超限，请关闭闲置播放",
